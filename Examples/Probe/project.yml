@@ -1,0 +1,58 @@
+name: DesktopProbe
+options:
+  deploymentTarget:
+    macOS: '14.0'
+    iOS: '17.0'
+settings:
+  base:
+    GENERATE_INFOPLIST_FILE: YES
+    SWIFT_VERSION: '5.0'
+    CODE_SIGN_IDENTITY: '-'
+    CODE_SIGN_STYLE: Manual
+targets:
+  DesktopProbe:
+    type: application
+    platform: macOS
+    sources: [App]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: org.testrelay.probe
+  DesktopProbeUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources: [UITests]
+    dependencies:
+      - target: DesktopProbe
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: org.testrelay.probe.tests
+      TEST_TARGET_NAME: DesktopProbe
+  MobileProbe:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: org.testrelay.mobile-probe
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+      TARGETED_DEVICE_FAMILY: "1,2"
+  MobileProbeUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: MobileProbe
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: org.testrelay.mobile-probe.tests
+      TEST_TARGET_NAME: MobileProbe
+schemes:
+  MobileProbe:
+    build:
+      targets:
+        MobileProbe: all
+    test:
+      targets: [MobileProbeUITests]
+  DesktopProbe:
+    build:
+      targets:
+        DesktopProbe: all
+    test:
+      targets: [DesktopProbeUITests]

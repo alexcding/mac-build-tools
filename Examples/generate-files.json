@@ -1,0 +1,9 @@
+[
+  {"action":"run", "value":"mkdir -p fixtures && printf 'Hello\\n' > fixtures/greeting.txt"},
+  {"action":"click", "x":75, "y":148},
+  {"action":"text", "value":"Hello"},
+  {"action":"click", "x":341, "y":148},
+  {"action":"wait", "milliseconds":350},
+  {"action":"expect", "x":77, "y":215, "value":"Received Hello"},
+  {"action":"run", "value":"grep -qx Hello \"$TESTRELAY_PROJECT/fixtures/greeting.txt\""}
+]
