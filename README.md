@@ -9,19 +9,31 @@ Xcode installation on the spare Mac. It needs no VM image or CI service.
 
 ## Get started
 
-### 1. Build the app
+### 1. Install TestRelay
+
+[Download TestRelay for Apple Silicon](https://github.com/alexcding/mac-test-relay/releases/latest)
+on macOS 14 or later. Open the DMG and drag **TestRelay** to Applications
+on both Macs. The ZIP contains the same app. The CLI comes bundled with it.
+
+Install Xcode 16 or later on the spare Mac. The sending Mac needs Git
+and Xcode Command Line Tools.
+
+<details>
+<summary>Build from source</summary>
+
 
 Use macOS 14 or later, an APFS volume and Xcode 16 or later with Swift 6.
 
 ```sh
-git clone https://github.com/alexcding/testrelay-mac.git
-cd testrelay-mac
+git clone https://github.com/alexcding/mac-test-relay.git
+cd mac-test-relay
 Scripts/package.sh
 ```
 
 Copy the **TestRelay.app** printed on the last line to Applications on
-both Macs. The local build is ad hoc signed. The app bundles the CLI and
-its helper scripts. The sending Mac needs Git and Xcode Command Line Tools.
+both Macs. The local build is ad hoc signed.
+
+</details>
 
 ### 2. Set up the spare Mac
 
