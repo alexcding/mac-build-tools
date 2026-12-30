@@ -80,10 +80,9 @@ def selected_engine(base):
 
 def local_test(job, root, results, engine):
     # Local execution uses the same job contract without a listener or pairing.
-    from runner_devices import Devices, XcodeDevices
     if engine not in ("mac", "tart"):
         raise ValueError("Choose mac or tart.")
-    jobs.validate(job)
+    jobs.validate_engine(job, engine)
     folder = wire.BASE / "Local"
     wire.prepare(folder)
     with (folder / "run.lock").open("a") as lock, tempfile.TemporaryFile() as source, \
@@ -93,12 +92,8 @@ def local_test(job, root, results, engine):
         sessions = settings.get("sessions", folder / "Sessions.noindex")
         if "sessions" not in settings:
             wire.prepare(sessions)
-        devices = None
-        if engine == "mac":
-            devices = Devices(folder, XcodeDevices(jobs.installed_environment(settings.get("xcode"))))
-            devices.cleanup()
         vm_run.pack_source(jobs.LimitedFile(source, jobs.MAX_PROJECT), root)
-        code, log = jobs.run_job(job, source, output, sessions, lambda: False, devices,
+        code, log = jobs.run_job(job, source, output, sessions, lambda: False,
                                  overrides=settings if engine == "mac" else {},
                                  journal=folder / "pending-folders.json", tart=engine == "tart", local=True)
         sys.stdout.buffer.write(log)
@@ -120,7 +115,10 @@ def save_results(archive, results):
 
 
 def submit(peer, job, root, results, engine=None):
-    jobs.validate(job)
+    jobs.validate_engine(job, engine)
+    if job["ios"]:
+        # Older hosts may not advertise an engine. Never upload an iOS project to one.
+        engine = "tart"
     if not (root / job["project"]).is_dir():
         raise ValueError("Run from your Git root with a relative Xcode project path.")
     with tempfile.TemporaryFile() as source:
@@ -190,7 +188,7 @@ def main(args):
     test.add_argument("--project", required=True)
     test.add_argument("--scheme", required=True)
     test.add_argument("--plan", default="")
-    test.add_argument("--ios", default="", metavar="MODEL")
+    test.add_argument("--ios", default="", metavar="MODEL", help="Requires a disposable Tart VM with an iOS template.")
     test.add_argument("--os", default="", metavar="VERSION")
     test.add_argument("--results", type=Path)
     options = parser.parse_args(args)

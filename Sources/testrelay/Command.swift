@@ -84,15 +84,8 @@ struct TestRequest {
         var command = ["/usr/bin/xcodebuild", path.pathExtension == "xcodeproj" ? "-project" : "-workspace",
                        project, "-scheme", scheme]
         if let plan { command += ["-testPlan", plan] }
-        if let phone {
-            guard !phone.contains(","), !phone.contains("=") else { throw Failure("Give a simulator model name.") }
-            // Delegate simulator selection and parallel clones to Xcode in
-            // the testing account. No device IDs from the primary account.
-            command += ["-destination", "platform=iOS Simulator,name=\(phone)",
-                        "-parallel-testing-enabled", "YES", "-parallel-testing-worker-count", "2"]
-        } else {
-            command += ["-destination", "platform=macOS", "-parallel-testing-enabled", "NO"]
-        }
+        guard phone == nil else { throw Failure("iOS tests require Tart VM. Use testrelay test --engine tart.") }
+        command += ["-destination", "platform=macOS", "-parallel-testing-enabled", "NO"]
         if let output {
             results = URL(fileURLWithPath: output)
             guard results.pathExtension == "xcresult" else { throw Failure("Use a .xcresult destination.") }

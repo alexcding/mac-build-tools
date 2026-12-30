@@ -17,7 +17,6 @@ import threading
 import time
 from functools import partial
 
-from runner_devices import Devices, XcodeDevices
 import runner_jobs as jobs
 import runner_locations as locations
 import runner_wire as wire
@@ -39,11 +38,8 @@ class Host:
         self.name, self.emit = name, emit
         if tart:
             jobs.guest_image(False)
-            self.devices = None
             self.run = partial(jobs.run_job, overrides={}, journal=journal, tart=True)
         else:
-            self.devices = Devices(folder, XcodeDevices(jobs.installed_environment(settings.get("xcode"))))
-            self.devices.cleanup()
             self.run = run or partial(jobs.run_job, overrides=settings, journal=journal)
         self.tls, self.pin = wire.server_identity(folder)
         self.invite = None
@@ -186,7 +182,7 @@ class Host:
             size, job = request.get("size"), request.get("job")
             if request.get("action") != "test" or type(size) is not int or not 0 < size <= jobs.MAX_PROJECT:
                 raise ValueError("Invalid test request.")
-            jobs.validate(job)
+            jobs.validate_engine(job, self.engine)
             with tempfile.TemporaryFile(dir=self.sessions) as source, tempfile.TemporaryFile(dir=self.sessions) as output:
                 wire.send(sock, ready=True, engine=self.engine)
                 wire.copy_in(sock, source, size, stopped)
@@ -205,7 +201,7 @@ class Host:
                     if cancelled():
                         raise InterruptedError("Cancelled.")
                     self.stage(key, "Testing")
-                    code, log = self.run(job, source, output, self.sessions, cancelled, self.devices)
+                    code, log = self.run(job, source, output, self.sessions, cancelled)
                 finally:
                     self.execution.release()
                 if cancelled():

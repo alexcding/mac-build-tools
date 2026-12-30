@@ -13,9 +13,7 @@ import Testing
     #expect(mac.job.arguments.contains("platform=macOS"))
     #expect(mac.job.arguments.contains("UI"))
     #expect(mac.results.pathExtension == "xcresult")
-    let ios = try TestRequest(base + ["--ios", "iPhone 18 Pro"])
-    #expect(ios.job.arguments.contains("platform=iOS Simulator,name=iPhone 18 Pro"))
-    #expect(ios.job.arguments.contains("-parallel-testing-worker-count"))
+    #expect(throws: Failure.self) { try TestRequest(base + ["--ios", "iPhone 18 Pro"]) }
     #expect(throws: Failure.self) { try TestRequest(base + ["--ios", "iPhone,id=bad"]) }
     #expect(throws: Failure.self) { try TestRequest(["--scheme", "A", "--project", "../A.xcodeproj"]) }
     #expect(throws: Failure.self) { try TestRequest(base + ["--unknown"]) }

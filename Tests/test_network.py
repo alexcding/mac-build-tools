@@ -13,10 +13,8 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
-import uuid
 
 from Scripts import network
-import runner_devices as devices
 import runner_jobs as jobs
 import runner_host
 import runner_wire as wire
@@ -40,81 +38,22 @@ def archive(entries):
     return result
 
 
-class DeviceInventory:
-    def __init__(self):
-        self.existing = str(uuid.uuid4())
-        self.names = {self.existing: "My personal phone"}
-        self.calls = []
-
-    def __call__(self, action, *args):
-        self.calls.append((action, *args))
-        if action == "list":
-            return json.dumps(dict(
-                devicetypes=[dict(name=PHONE["ios"], identifier="TestModel")],
-                runtimes=[dict(identifier="com.apple.CoreSimulator.SimRuntime.iOS-27-3",
-                               isAvailable=True, version="27.3")],
-                devices=dict(runtime=[dict(udid=k, name=v) for k, v in self.names.items()])))
-        if action == "create":
-            udid = str(uuid.uuid4())
-            self.names[udid] = args[0]
-            return udid
-        if action == "delete":
-            self.names.pop(args[0])
-        return ""
-
-
 class SessionTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
-        self.inventory = DeviceInventory()
-        self.pool = devices.Devices(self.root, self.inventory)
 
-    def test_fresh_id_exclusive_destination_and_recovery(self):
-        with self.pool.destination(PHONE) as first:
-            self.assertNotEqual(first, self.inventory.existing)
-            args = jobs.xcode_arguments(PHONE, jobs.locations.Layout(self.root), first)
-            self.assertIn("platform=iOS Simulator,id=" + first, args)
-            self.assertNotIn(PHONE["ios"], args)
-            self.assertEqual(args[args.index("-parallel-testing-enabled") + 1], "NO")
-            for key in ("-clonedSourcePackagesDirPath", "-packageCachePath", "-derivedDataPath", "-resultBundlePath"):
-                self.assertTrue(Path(args[args.index(key) + 1]).is_relative_to(self.root))
-        with self.assertRaises(InterruptedError):
-            with self.pool.destination(PHONE) as second:
-                self.assertNotEqual(first, second)
-                raise InterruptedError()
-        # Power loss after allocation, before Xcode returns the ID.
-        name = "TestRelay-" + str(uuid.uuid4())
-        self.pool.remember(name, None)
-        self.inventory.names[str(uuid.uuid4())] = name
-        devices.Devices(self.root, self.inventory).cleanup()
-        self.assertEqual(list(self.inventory.names), [self.inventory.existing])
-        self.assertFalse(self.pool.marker.exists())
-
-    def test_unavailable_runtime_never_selects_a_default(self):
-        with self.assertRaises(ValueError):
-            with self.pool.destination(dict(PHONE, os="26.1")):
-                self.fail()
-        self.assertFalse(self.pool.marker.exists())
-        with self.assertRaises(ValueError):
-            jobs.xcode_arguments(PHONE, jobs.locations.Layout(self.root), None)
-        self.assertEqual(list(self.inventory.names), [self.inventory.existing])
-
-    def test_renamed_or_ambiguous_device_never_deleted(self):
-        with self.assertRaises(ValueError):
-            with self.pool.destination(PHONE) as device:
-                self.inventory.names[device] = "Renamed"
-        self.assertIn(device, self.inventory.names)
-        self.assertTrue(self.pool.marker.exists())
-        with self.assertRaises(ValueError):
-            with self.pool.destination(MAC):
-                self.fail()
-
-    def test_no_devices_touched_for_mac(self):
-        with self.pool.destination(MAC) as device:
-            self.assertIsNone(device)
-        self.assertFalse(self.inventory.calls)
+    def test_native_rejects_ios_before_setup(self):
+        with patch.object(jobs, "run_child") as child:
+            with self.assertRaisesRegex(ValueError, "Tart VM"):
+                jobs.run_job(PHONE, None, None, self.root, lambda: False)
+            with self.assertRaisesRegex(ValueError, "Tart VM"):
+                jobs.xcode_arguments(PHONE, jobs.locations.Layout(self.root))
+            with self.assertRaisesRegex(ValueError, "Tart VM"):
+                network.local_test(PHONE, self.root, self.root, "mac")
+            child.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_environment_and_clean_on_failure(self):
         seen = []
@@ -127,12 +66,11 @@ class SessionTests(unittest.TestCase):
             return 65, b"failure"
         with patch.dict(os.environ, SECRET_IN_TEST="no"), patch.object(jobs, "run_child", fail):
             for _ in range(2):
-                code, output = jobs.run_job(PHONE, archive({"Demo.xcodeproj/project.pbxproj": b"data"}),
-                                            io.BytesIO(), self.root, lambda: False, self.pool)
+                code, output = jobs.run_job(MAC, archive({"Demo.xcodeproj/project.pbxproj": b"data"}),
+                                            io.BytesIO(), self.root, lambda: False)
                 self.assertEqual((code, output), (65, b"failure"))
                 self.assertEqual(list(self.root.iterdir()), [])
         self.assertNotEqual(*seen)
-        self.assertEqual(list(self.inventory.names), [self.inventory.existing])
 
     def test_vm_job_does_not_use_host_devices_or_fallback(self):
         def guest(args, root, env, cancelled, *, tart):
@@ -143,18 +81,17 @@ class SessionTests(unittest.TestCase):
             return 65, b"guest failure"
         with patch.object(jobs, "guest_image") as image, patch.object(jobs, "run_child", guest):
             result = jobs.run_job(PHONE, archive({"Demo.xcodeproj/project.pbxproj": b"data"}),
-                                  io.BytesIO(), self.root, lambda: False, None, tart=True)
+                                  io.BytesIO(), self.root, lambda: False, tart=True)
             image.assert_called_once_with(PHONE["ios"])
             self.assertEqual(result, (65, b"guest failure"))
         self.assertEqual(list(self.root.iterdir()), [])
-        self.assertFalse(self.inventory.calls)
 
     def test_missing_template_stops_before_launch(self):
         with patch.object(jobs, "guest_image", side_effect=ValueError("no image")), \
                 patch.object(jobs, "run_child") as child:
             with self.assertRaisesRegex(ValueError, "no image"):
                 jobs.run_job(MAC, archive({"Demo.xcodeproj/project.pbxproj": b"data"}),
-                             io.BytesIO(), self.root, lambda: False, None, tart=True)
+                             io.BytesIO(), self.root, lambda: False, tart=True)
             child.assert_not_called()
         self.assertEqual(list(self.root.iterdir()), [])
 
@@ -216,7 +153,7 @@ class NetworkTests(unittest.TestCase):
         self.addCleanup(self.host.shutdown)
         self.addCleanup(self.gate.set)
 
-    def run_fixture(self, job, source, output, parent, cancelled, pool):
+    def run_fixture(self, job, source, output, parent, cancelled):
         self.started += 1
         self.entered.set()
         with tempfile.TemporaryDirectory(prefix="job-", dir=parent):
@@ -248,6 +185,26 @@ class NetworkTests(unittest.TestCase):
                 return
             time.sleep(0.05)
         self.fail("Timed out waiting for the host")
+
+    def test_ios_requires_confirmed_tart_before_upload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / PHONE["project"]).mkdir()
+            for reply in ({"ready": True}, {"ready": True, "engine": "mac"}):
+                with patch.object(network.vm_run, "pack_source"), patch.object(wire, "connect"), \
+                        patch.object(wire, "send"), patch.object(network, "response", return_value=reply), \
+                        patch.object(wire, "copy_out") as upload:
+                    with self.assertRaisesRegex(ValueError, "did not confirm tart"):
+                        network.submit({"id": "client", "token": "fixture"}, PHONE, root, root)
+                    upload.assert_not_called()
+
+    def test_native_host_rejects_ios_before_upload(self):
+        peer = self.pair()
+        with wire.connect(peer) as sock:
+            wire.send(sock, action="test", id=peer["id"], token=peer["token"], job=PHONE, size=3)
+            with self.assertRaisesRegex(ValueError, "Tart VM"):
+                network.response(sock)
+        self.assertEqual(self.started, 0)
 
     def test_pair_once_pin_and_revoke(self):
         peer = self.pair()
@@ -329,7 +286,7 @@ class LocationTests(unittest.TestCase):
     def test_defaults_cover_ci_outputs(self):
         with jobs.locations.session(self.folder, {}, self.journal) as layout:
             env = jobs.environment(layout)
-            args = jobs.xcode_arguments(MAC, layout, None)
+            args = jobs.xcode_arguments(MAC, layout)
             for key in ("HOME", "TMPDIR", "TMP", "TEMP", "XDG_CACHE_HOME", "CARGO_HOME",
                         "CLANG_MODULE_CACHE_PATH", "SWIFT_MODULECACHE_PATH",
                         "TESTRELAY_EXPORTS", "TESTRELAY_ARCHIVES"):
@@ -414,7 +371,7 @@ class LocationTests(unittest.TestCase):
         for overrides in ({}, dict(derived=self.folder, products=self.folder, cache=self.folder,
                                     modules=self.folder, staging=self.folder, intermediates=self.folder)):
             with jobs.locations.session(self.root, overrides, self.journal) as layout:
-                args = jobs.xcode_arguments(job, layout, None)
+                args = jobs.xcode_arguments(job, layout)
                 args.remove("test")
                 i = args.index("-resultBundlePath")
                 del args[i:i+2]

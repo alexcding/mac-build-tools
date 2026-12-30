@@ -43,12 +43,12 @@ import Testing
     #expect(installed.subtitle.contains("iOS"))
 }
 
-@Test func remoteAccessDoesNotReplaceTheLocalEngine() throws {
+@Test func onlyMacAndTartAreEnvironments() throws {
     try Workspace.withTemporaryRoot { tmp in
         let file = tmp.root.appendingPathComponent("prefs/local-engine")
         #expect(RelayDestination.load(from: file) == .mac)
         try RelayDestination.tart.save(to: file)
-        try RelayDestination.remote.save(to: file)
+        #expect(RelayDestination.allCases == [.mac, .tart])
         #expect(RelayDestination.load(from: file) == .tart)
         try RelayDestination.mac.save(to: file)
         #expect(RelayDestination.load(from: file) == .mac)

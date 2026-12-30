@@ -107,13 +107,12 @@ final class Console: ObservableObject {
 }
 
 enum RelayDestination: String, CaseIterable {
-    case mac, tart, remote
+    case mac, tart
 
     var label: String {
         switch self {
         case .mac: "Local Mac"
         case .tart: "Tart VM"
-        case .remote: "Remote Access"
         }
     }
 
@@ -125,7 +124,6 @@ enum RelayDestination: String, CaseIterable {
     }
 
     func save(to url: URL = Self.file) throws {
-        guard self != .remote else { return }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         try rawValue.write(to: url, atomically: true, encoding: .utf8)
@@ -137,13 +135,15 @@ struct Dashboard: View {
     @ObservedObject var power = HostPower()
     @State private var settings = false
     @State private var locations = false
+    @State private var confirmSharing = false
+    @State private var clients = false
     @StateObject private var installer = Console()
     @State private var status: TartStatus?
     @State private var problem = ""
     @State private var copying = false
     @State var destination = RelayDestination.load()
 
-    private var tart: Bool { destination == .remote ? runner.useTart : destination == .tart }
+    private var tart: Bool { destination == .tart }
     private var ready: Bool { !tart || (status?.ready == true && !installer.running) }
     private var locked: Bool { runner.active || installer.running || copying }
 
@@ -153,38 +153,45 @@ struct Dashboard: View {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36)
                 Text("TestRelay").font(.system(size: 19, weight: .bold))
                 Spacer()
+                Toggle("Remote Access", isOn: Binding(get: { runner.active }, set: { enabled in
+                    if enabled { confirmSharing = true } else { runner.stop() }
+                }))
+                .toggleStyle(.switch)
+                .disabled(runner.stopping || (!runner.active && (!ready || copying)))
+                .help("Let paired Macs send tests to the selected environment")
+                Divider().frame(height: 18).padding(.horizontal, 4)
                 Button { settings.toggle() } label: {
                     Image(systemName: "gearshape").font(.title3).frame(width: 28, height: 28)
                 }.buttonStyle(.plain).help("Startup and display")
                     .accessibilityLabel("Startup and display")
                     .popover(isPresented: $settings) { HostSettings(power: power) }
             }
-            Picker("Environment", selection: Binding(get: { destination }, set: select)) {
+            HStack(spacing: 4) {
                 ForEach(RelayDestination.allCases, id: \.self) { item in
-                    Text(item.label).tag(item)
+                    environmentTab(item)
                 }
-            }.pickerStyle(.segmented).controlSize(.large).labelsHidden()
-                .frame(maxWidth: .infinity).disabled(locked)
-            if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
-            if destination == .remote {
-                Picker("Run incoming tests on", selection: $runner.useTart) {
-                    Text("Local Mac").tag(false)
-                    Text("Tart VM").tag(true)
-                }.frame(maxWidth: 360).disabled(locked)
-            } else {
-                HStack(spacing: 14) {
-                    Image(systemName: tart ? "square.3.layers.3d" : "desktopcomputer")
-                        .font(.system(size: 24, weight: .medium)).foregroundStyle(tart ? Color.indigo : .blue)
-                        .frame(width: 48, height: 48).background((tart ? Color.indigo : .blue).opacity(0.1), in: .rect(cornerRadius: 13))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(tart ? "Disposable Mac" : Host.current().localizedName ?? "This Mac").font(.headline)
-                        Text(tart ? "Each test runs in a fresh offline VM. Changes are discarded." :
-                             "Tests use this desktop and its installed Xcode.").font(.callout).foregroundStyle(.secondary)
-                    }.fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(4).background(.quaternary.opacity(0.65), in: .rect(cornerRadius: 16))
+            .disabled(locked)
+            if !problem.isEmpty || !runner.problem.isEmpty {
+                Text(problem.isEmpty ? runner.problem : problem).foregroundStyle(.red).textSelection(.enabled)
+            }
+            if runner.active {
+                HStack(spacing: 8) {
+                    Circle().fill(runner.address.isEmpty || runner.stopping ? Color.orange : .green).frame(width: 8, height: 8)
+                    Text(runner.stopping ? "Stopping…" : runner.address.isEmpty ? "Starting…" : runner.address)
+                        .textSelection(.enabled)
+                    Text("Turn off Remote Access to switch.").foregroundStyle(.secondary)
                     Spacer()
-                    if !tart {
-                        Button("Edit Locations…") { locations = true }.disabled(copying)
-                    }
+                    Button("Paired Macs…") { clients = true }.disabled(runner.address.isEmpty || runner.stopping)
+                }.font(.callout)
+            }
+            if !tart {
+                HStack {
+                    Label(Host.current().localizedName ?? "This Mac", systemImage: "desktopcomputer")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Edit Locations…") { locations = true }.disabled(copying)
                 }
             }
             if tart {
@@ -193,35 +200,61 @@ struct Dashboard: View {
                 Label("Unlock this Mac to run native UI tests.", systemImage: "lock.fill").foregroundStyle(.orange)
             }
             Divider()
-            if destination == .remote {
-                RunnerPanel(runner: runner, ready: ready)
-            } else {
-                if tart {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Label("Read-only template", systemImage: "lock")
-                            .font(.headline)
-                        Text("TestRelay sends the project to a fresh VM. Xcode builds and runs the tests there. The VM is deleted after the results return.")
-                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        if let status, status.ready {
-                            LabeledContent("macOS", value: "4 CPUs · 4 GiB RAM")
-                            if status.iosRuntimeBytes > 0 {
-                                LabeledContent("iOS Simulator", value: "4 CPUs · 8 GiB RAM")
-                            }
+            if tart {
+                VStack(alignment: .leading, spacing: 14) {
+                    Label("Read-only template", systemImage: "lock")
+                        .font(.headline)
+                    Text("TestRelay sends the project to a fresh VM. Xcode builds and runs the tests there. The VM is deleted after the results return.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let status, status.ready {
+                        LabeledContent("macOS", value: "4 CPUs · 4 GiB RAM")
+                        if status.iosRuntimeBytes > 0 {
+                            LabeledContent("iOS Simulator", value: "4 CPUs · 8 GiB RAM")
                         }
-                        Spacer()
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    DisposablePanel(copying: $copying, editing: locations)
-                }
+                    }
+                    Spacer()
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                DisposablePanel(copying: $copying, editing: locations)
             }
         }
         .padding(.horizontal, 25).padding(.vertical, 18)
         .frame(minWidth: 640, minHeight: 470)
         .background(Color(nsColor: .windowBackgroundColor))
+        .alert(tart ? "Share disposable Tart VMs?" : "Share this Mac’s desktop?", isPresented: $confirmSharing) {
+            Button("Cancel", role: .cancel) {}
+            Button("Start sharing") { runner.start(environment: destination) }
+        } message: {
+            Text(tart ? "Paired Macs can submit tests to offline VMs here. Each VM is deleted after testing. Closing the window keeps sharing on." : "All paired Macs can run code as you, access your files and use this desktop. Only share with trusted Macs. Closing the window keeps sharing on.")
+        }
+        .sheet(isPresented: $clients) { RunnerPanel(runner: runner, environment: destination) }
         .sheet(isPresented: $locations) { RunnerLocationsEditor() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             installer.cancel()
         }
+    }
+
+    private func environmentTab(_ item: RelayDestination) -> some View {
+        let selected = destination == item
+        let local = item == .mac
+        return Button { select(item) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: local ? "desktopcomputer" : "square.3.layers.3d")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.label).font(.system(size: 14, weight: .semibold))
+                    Text(local ? "macOS on this desktop" : "macOS and iOS in a disposable VM")
+                        .foregroundStyle(.secondary).font(.callout)
+                }
+                Spacer(minLength: 0)
+                if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor) }
+            }
+            .padding(.horizontal, 15).frame(maxWidth: .infinity, minHeight: 64)
+            .background(selected ? Color(nsColor: .controlBackgroundColor) : .clear, in: .rect(cornerRadius: 12))
+            .shadow(color: .black.opacity(selected ? 0.05 : 0), radius: 2, y: 1)
+            .contentShape(.rect)
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func select(_ choice: RelayDestination) {

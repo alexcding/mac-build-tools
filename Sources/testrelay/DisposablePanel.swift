@@ -96,7 +96,7 @@ struct DisposablePanel: View {
                             }
                         }
                     }
-                    Label("iOS tests use a new simulator that is deleted after the run.", systemImage: "iphone")
+                    Label("iOS tests require Tart VM. Local Mac runs macOS tests only.", systemImage: "iphone")
                         .font(.callout).foregroundStyle(.secondary)
                     section("Outside the session", detail: "Kept")
                     ForEach(RunnerLocations.groups.flatMap(\.1).filter { ["xcode", "results"].contains($0.id) }) { item in

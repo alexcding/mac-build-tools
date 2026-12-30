@@ -6,7 +6,7 @@ VM image, SSH server, or separate account is required.
 
 ## Choose the environment
 
-Select **Remote Access** on the host and choose **Local Mac** or **Tart VM**.
+Choose **Local Mac** or **Tart VM** on the host, then turn on **Remote Access**.
 Stop sharing before switching. Existing pairings carry over, so review clients
 before allowing native access. Only the host chooses the environment.
 
@@ -25,8 +25,8 @@ uses the local picker selection, initially Local Mac. The original `testrelay re
 ## Spare Mac
 
 1. Install Xcode, open it once, complete first launch and select it for
-   Command Line Tools. Use Xcode 16 or newer for the result summary. Install
-   the iOS runtime you need once in Xcode. Keep this Mac signed in and the
+   Command Line Tools. Use Xcode 16 or newer for the result summary. For iOS,
+   prepare the Tart iOS template. Keep this Mac signed in and the
    desktop available for UI tests. Approve macOS test automation prompts
    locally on the first run.
 2. Copy this build of TestRelay.app to Applications and open it. Select
@@ -34,13 +34,13 @@ uses the local picker selection, initially Local Mac. The original `testrelay re
    connections when macOS asks. The Mac advertises `_testrelay._tcp` on
    Bonjour. The host accepts private IPv4 connections. Use the same trusted
    LAN on both Macs. The app requests that the system stay awake while sharing.
-3. Choose **New invitation → Copy invitation**. Transfer it privately to
+3. Choose **Paired Macs → New invitation → Copy invitation**. Transfer it privately to
    the other Mac. Each invitation pairs one client and expires in five minutes.
    Creating one grants whoever redeems it permission to run code on this Mac.
 
 Closing the window keeps the host active. Use the menu bar to stop sharing,
 or quit the app. Sharing starts off at the next launch. Pairings are kept
-until revoked. In **Remote Access**, use **Cancel test** to interrupt a job
+until revoked. In **Paired Macs**, use **Cancel test** to interrupt a job
 or **Revoke** to stop the job and remove that client's access.
 
 ## Sending Mac
@@ -68,7 +68,7 @@ From the root of a trusted Git checkout, use a shared Xcode scheme. For example,
 
 ```sh
 testrelay test --host mini --project Demo.xcodeproj --scheme DemoMac
-testrelay test --host mini --project Demo.xcworkspace --scheme DemoMobile --ios "iPhone 18 Pro" --os 27.3
+testrelay test --host mini --engine tart --project Demo.xcworkspace --scheme DemoMobile --ios "iPhone 18 Pro" --os 27.3
 ```
 
 Use your actual project, scheme, installed model and runtime. Omit `--os` for
@@ -149,11 +149,9 @@ retrying. If a job directory was replaced, cleanup stops for inspection.
 - Every job gets its own project, temporary HOME, temporary files, DerivedData,
   Swift package checkouts, package cache, module caches and test results.
   Xcode and the installed SDKs and runtime images remain in place.
-- For iOS the runner creates a fresh device and passes its exact ID to Xcode.
-  There is no fallback to an existing device. Cleanup verifies its random name
-  and ID before removing it. A failed cleanup blocks subsequent tests until
-  the pending device can be accounted for. Check the host if a device was
-  renamed. Never erase all simulators to clear a pending job.
+- iOS tests require a host that confirms Tart mode before the project is
+  uploaded. A native runner rejects iOS requests. Only the disposable guest
+  runs the iOS test, and the read-only template stays in place.
 - A completed command cleans up before reporting. Cancellation or a lost
   connection requests cleanup. After an abrupt shutdown, starting sharing
   again retries pending cleanup. A result already returned to the sender is

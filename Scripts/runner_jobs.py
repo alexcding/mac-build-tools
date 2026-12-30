@@ -136,15 +136,18 @@ def environment(paths):
     return env
 
 
-def xcode_arguments(job, paths, device):
+def validate_engine(job, engine):
     validate(job)
-    if bool(job["ios"]) != bool(device):
-        raise ValueError("Missing or unexpected device.")
+    if job["ios"] and engine not in (None, "tart"):
+        raise ValueError("iOS tests require Tart VM. Local Mac only runs macOS tests.")
+
+
+def xcode_arguments(job, paths):
+    validate_engine(job, "mac")
     project = job["project"]
     kind = "-project" if project.endswith(".xcodeproj") else "-workspace"
-    destination = "platform=iOS Simulator,id=" + device if device else "platform=macOS"
     args = ["/usr/bin/xcodebuild", "test", kind, project, "-scheme", job["scheme"],
-            "-destination", destination, "-parallel-testing-enabled", "NO", "-jobs", "2",
+            "-destination", "platform=macOS", "-parallel-testing-enabled", "NO", "-jobs", "2",
             "-derivedDataPath", str(paths.derived),
             "-clonedSourcePackagesDirPath", str(paths.checkouts),
             "-packageCachePath", str(paths.packages), "-disablePackageRepositoryCache",
@@ -241,8 +244,8 @@ def check_summary(path, env):
         raise ValueError("Xcode did not confirm any passing tests.")
 
 
-def run_job(job, source, output, parent, cancelled, devices, *, overrides=None, journal=None, tart=False, local=False):
-    validate(job)
+def run_job(job, source, output, parent, cancelled, *, overrides=None, journal=None, tart=False, local=False):
+    validate_engine(job, "tart" if tart else "mac")
     with locations.session(parent, overrides or {}, journal or parent / "pending-folders.json") as paths:
         root = paths.root
         project = root / "project"
@@ -268,10 +271,9 @@ def run_job(job, source, output, parent, cancelled, devices, *, overrides=None, 
             if local:
                 import disposable
                 disposable.snapshot(disposable.sources(), paths.home)
-            with devices.destination(job) as device:
-                if cancelled():
-                    raise InterruptedError("Run cancelled.")
-                code, log = run_child(xcode_arguments(job, paths, device), root, env, cancelled)
+            if cancelled():
+                raise InterruptedError("Run cancelled.")
+            code, log = run_child(xcode_arguments(job, paths), root, env, cancelled)
         result = root / RESULT
         if result.exists():
             pack_result(root, output)

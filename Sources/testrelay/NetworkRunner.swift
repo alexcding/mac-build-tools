@@ -151,9 +151,6 @@ final class RunnerAdvertisement {
         let invitation: String?
         let expired: Bool?
     }
-    @Published var useTart = UserDefaults.standard.bool(forKey: "useTart") {
-        didSet { UserDefaults.standard.set(useTart, forKey: "useTart") }
-    }
     @Published var clients: [Client] = []
     @Published var address = ""
     @Published var problem = ""
@@ -168,9 +165,9 @@ final class RunnerAdvertisement {
     private var expiry: Task<Void, Never>?
     private var assertion: NSObjectProtocol?
 
-    func start() {
+    func start(environment: RelayDestination) {
         guard let host = RunnerDiscovery.hostname else { problem = "Set a local hostname in System Settings → Sharing."; return }
-        do { launch(host: host, args: ["-IB", try RunnerDiscovery.script().path, useTart ? "_tart_host" : "_host", host], interface: 0) }
+        do { launch(host: host, args: ["-IB", try RunnerDiscovery.script().path, environment == .tart ? "_tart_host" : "_host", host], interface: 0) }
         catch { problem = String(describing: error) }
     }
 

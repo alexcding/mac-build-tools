@@ -42,10 +42,10 @@ entries and TestRelay's private network settings are rejected.
 ## Network test runner
 
 Use a spare Mac as a [native Xcode test runner](NETWORK-RUNNER.md).
-Open **Remote Access → Start sharing** on that Mac, then use
+Choose an environment, enable **Remote Access** and confirm **Start sharing**. Use
 `testrelay hosts`, `testrelay pair mini` and `testrelay test --host mini`
-on the sender. The runner uses one temporary workspace and, for iOS, a
-fresh simulated device per run. Xcode, the runtime and the login are shared.
+on the sender. Local Mac supports macOS tests only. iOS tests require a
+disposable Tart VM with a prepared iOS template.
 
 ## Try it
 

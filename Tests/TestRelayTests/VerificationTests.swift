@@ -10,9 +10,7 @@ import Testing
     #expect(desktop.request.job.arguments.contains("DesktopProbe"))
     #expect(desktop.request.job.arguments.contains("platform=macOS"))
     #expect(desktop.request.results.path == FileManager.default.currentDirectoryPath + "/Probe.xcresult")
-    let mobile = try InputCheck(["--ios", "iPhone 18 Pro"])
-    #expect(mobile.request.job.arguments.contains("MobileProbe"))
-    #expect(mobile.request.job.arguments.contains("platform=iOS Simulator,name=iPhone 18 Pro"))
+    #expect(throws: Failure.self) { try InputCheck(["--ios", "iPhone 18 Pro"]) }
     #expect(throws: Failure.self) { try InputCheck(["--ios", "iPhone,platform=macOS"]) }
     #expect(throws: Failure.self) { try InputCheck(["--project", "Other.xcodeproj"]) }
 }

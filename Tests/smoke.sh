@@ -128,7 +128,11 @@ echo 'PASS concurrent menu registration and cleanup'
             preview) set -- --preview;;
         esac
         if "$tool" verify --user "$(id -un)" "$@" > "$test_dir/$kind.err" 2>&1; then exit 1; fi
-        grep -q "Refusing to use your own login" "$test_dir/$kind.err"
+        if [[ $kind == ios ]]; then
+            grep -q "iOS tests require Tart VM" "$test_dir/$kind.err"
+        else
+            grep -q "Refusing to use your own login" "$test_dir/$kind.err"
+        fi
     done
 )
 echo 'PASS Mac, iOS and preview checks refuse the foreground user'
