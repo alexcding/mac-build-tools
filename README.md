@@ -4,12 +4,13 @@ Run Xcode tests on a spare Mac while you keep working. The spare Mac handles
 the build, Simulator windows and UI automation. Your terminal gets the test
 status and an `.xcresult` bundle you can open in Xcode.
 
-Choose **Run locally** to use one Mac without pairing, or **Receive tests**
-to accept jobs from another Mac. Both support two environments.
+Select **Local Mac** or **Tart VM** to set the default for local
+`testrelay test` jobs. Select **Remote Access** to accept tests from
+another Mac. Only remote jobs need pairing.
 
 | Environment | Where tests run | What you need |
 | --- | --- | --- |
-| This Mac | The signed-in desktop with temporary build folders | Installed Xcode |
+| Local Mac | The signed-in desktop with temporary build folders | Installed Xcode |
 | Tart VM | A disposable offline Mac with its own desktop | Apple silicon, macOS 27 and a prepared template |
 
 The environment selector and unified CLI require 0.3.1 or newer. For
@@ -46,15 +47,22 @@ both Macs. The local build is ad hoc signed.
 
 ### 2. Run locally or set up a spare Mac
 
-For local use, choose **Run locally**, pick the environment, choose the
-project folder and enter a command. For Tart, choose the Git root. Select
-**Show VM window** to watch the run. The app offers setup if Tart or the
-template is missing. A template download is about 70 GB.
+Choose **Local Mac** or **Tart VM**. If the Tart template is missing, the
+app offers a download of about 70 GB. You can add files and folders from
+your home directory and click **Test Copy** to check a disposable copy.
+Each environment has its own list. See [Files to mirror](GUIDE.md#files-to-mirror).
+
+Keep using your usual terminal or automation tool. Ordinary shell commands
+run wherever you launch them. Only TestRelay submissions use the picker.
 
 To run an Xcode scheme locally from a Git root, use the bundled CLI.
 
 ```sh
 export PATH="/Applications/TestRelay.app/Contents/MacOS:$PATH"
+# Use the environment selected in the app
+testrelay test --project Demo.xcodeproj --scheme DemoMac
+
+# Override the selection for one run
 testrelay test --engine mac --project Demo.xcodeproj --scheme DemoMac
 testrelay test --engine tart --project Demo.xcodeproj --scheme DemoMac
 ```
@@ -62,7 +70,7 @@ testrelay test --engine tart --project Demo.xcodeproj --scheme DemoMac
 For network use, select the environment on the spare Mac before sharing.
 
 Open Xcode once and install any iOS Simulator runtimes you need. Keep the
-Mac signed in and unlocked for UI tests. In TestRelay, choose **Receive tests
+Mac signed in and unlocked for UI tests. In TestRelay, choose **Remote Access
 → Start sharing**, then **New invitation → Copy invitation**. Transfer the
 invitation privately. It expires in five minutes and works once.
 
@@ -103,7 +111,7 @@ temporary project copy, home directory, DerivedData and package caches.
 For native iOS tests, TestRelay creates a fresh simulated device for the job and removes
 it afterward. You can change the host's build locations before sharing.
 
-**Only pair trusted clients and run trusted projects.** In This Mac mode a paired client can
+**Only pair trusted clients and run trusted projects.** In Local Mac mode a paired client can
 run code as the signed-in user. Native jobs share the host desktop, Keychain
 access and installed tools. Changes outside the job folders can persist.
 For a separate macOS guest, see the [optional VM workflow](GUIDE.md#run-a-test-command-in-a-disposable-mac).

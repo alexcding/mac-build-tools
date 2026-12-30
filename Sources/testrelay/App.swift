@@ -106,146 +106,113 @@ final class Console: ObservableObject {
     }
 }
 
+enum RelayDestination: String, CaseIterable {
+    case mac, tart, remote
+
+    var label: String {
+        switch self {
+        case .mac: "Local Mac"
+        case .tart: "Tart VM"
+        case .remote: "Remote Access"
+        }
+    }
+
+    static let file = RunnerLocations.file.deletingLastPathComponent().appendingPathComponent("local-engine")
+
+    static func load(from url: URL = file) -> Self {
+        guard let value = try? String(contentsOf: url, encoding: .utf8) else { return .mac }
+        return value == "tart" ? .tart : .mac
+    }
+
+    func save(to url: URL = Self.file) throws {
+        guard self != .remote else { return }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try rawValue.write(to: url, atomically: true, encoding: .utf8)
+    }
+}
+
 struct Dashboard: View {
     @ObservedObject var runner = NetworkRunner()
     @ObservedObject var power = HostPower()
     @State private var settings = false
-    @StateObject private var console = Console()
+    @State private var locations = false
     @StateObject private var installer = Console()
     @State private var status: TartStatus?
-    @State private var receive = false
-    @State private var folder: URL?
-    @State private var command = "swift test"
-    @State private var paths = ""
-    @State private var showWindow = false
-    @State private var ios = false
+    @State private var problem = ""
+    @State private var copying = false
+    @State var destination = RelayDestination.load()
 
-    private var ready: Bool { !runner.useTart || (status?.ready == true && !installer.running) }
+    private var tart: Bool { destination == .remote ? runner.useTart : destination == .tart }
+    private var ready: Bool { !tart || (status?.ready == true && !installer.running) }
+    private var locked: Bool { runner.active || installer.running || copying }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 44, height: 44)
-                Text("TestRelay").font(.system(size: 20, weight: .bold))
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 10) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36)
+                Text("TestRelay").font(.system(size: 19, weight: .bold))
                 Spacer()
-                Picker("Task", selection: $receive) {
-                    Label("Run locally", systemImage: "terminal").tag(false)
-                    Label("Receive tests", systemImage: "antenna.radiowaves.left.and.right").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 310).controlSize(.large)
-                    .disabled(console.running || runner.active)
                 Button { settings.toggle() } label: {
                     Image(systemName: "gearshape").font(.title3).frame(width: 28, height: 28)
                 }.buttonStyle(.plain).help("Startup and display")
                     .accessibilityLabel("Startup and display")
                     .popover(isPresented: $settings) { HostSettings(power: power) }
             }
-            EnvironmentView(runner: runner, status: $status, installer: installer,
-                            locked: console.running || runner.active)
-            if power.locked == true && !runner.useTart {
+            Picker("Environment", selection: Binding(get: { destination }, set: select)) {
+                ForEach(RelayDestination.allCases, id: \.self) { item in
+                    Text(item.label).tag(item)
+                }
+            }.pickerStyle(.segmented).controlSize(.large).labelsHidden()
+                .frame(maxWidth: .infinity).disabled(locked)
+            if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
+            if destination == .remote {
+                Picker("Run incoming tests on", selection: $runner.useTart) {
+                    Text("Local Mac").tag(false)
+                    Text("Tart VM").tag(true)
+                }.frame(maxWidth: 360).disabled(locked)
+            } else {
+                HStack(spacing: 14) {
+                    Image(systemName: tart ? "square.3.layers.3d" : "desktopcomputer")
+                        .font(.system(size: 24, weight: .medium)).foregroundStyle(tart ? Color.indigo : .blue)
+                        .frame(width: 48, height: 48).background((tart ? Color.indigo : .blue).opacity(0.1), in: .rect(cornerRadius: 13))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(tart ? "Disposable Mac" : Host.current().localizedName ?? "This Mac").font(.headline)
+                        Text(tart ? "Each test runs in a fresh offline VM. Changes are discarded." :
+                             "Tests use this desktop and its installed Xcode.").font(.callout).foregroundStyle(.secondary)
+                    }.fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Locations…") { locations = true }.disabled(copying)
+                }
+            }
+            if tart {
+                TartSetup(status: $status, installer: installer, locked: locked)
+            } else if power.locked == true {
                 Label("Unlock this Mac to run native UI tests.", systemImage: "lock.fill").foregroundStyle(.orange)
             }
             Divider()
-            if receive {
+            if destination == .remote {
                 RunnerPanel(runner: runner, ready: ready)
             } else {
-                commandPanel
+                MirrorPanel(engine: destination, copying: $copying, ready: ready).id(destination)
             }
         }
-        .padding(.horizontal, 29).padding(.vertical, 22)
-        .frame(minWidth: 760, minHeight: 570)
+        .padding(.horizontal, 25).padding(.vertical, 18)
+        .frame(minWidth: 640, minHeight: 470)
         .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: $locations) { RunnerLocationsEditor() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-            console.cancel()
             installer.cancel()
         }
     }
 
-    private var commandPanel: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Run a command locally").font(.title2.bold())
-                    Text(runner.useTart ? "Send a Git snapshot to an offline VM. The VM is deleted when the command ends." :
-                        "Run in a temporary copy. Apps and tests can still access this desktop.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-                if console.running {
-                    Button("Stop") { console.cancel() }.controlSize(.large)
-                } else {
-                    Button { run() } label: { Label("Run", systemImage: "play.fill").padding(.horizontal, 9) }
-                        .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.return)
-                        .disabled(!ready || folder == nil || command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            VStack(alignment: .leading, spacing: 11) {
-                HStack {
-                    Image(systemName: "folder.fill").foregroundStyle(.blue)
-                    Text(folder?.path ?? (runner.useTart ? "Choose a Git project" : "Choose a project folder"))
-                        .foregroundStyle(folder == nil ? .secondary : .primary).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Button("Choose…") { chooseFolder() }
-                }
-                Divider()
-                HStack {
-                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                    TextField("Shell command", text: $command).font(.system(.body, design: .monospaced)).textFieldStyle(.plain)
-                }
-            }.padding(15).background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.secondary.opacity(0.16)))
-                .disabled(console.running)
-            if runner.useTart {
-                HStack {
-                    Toggle("Show VM window", isOn: $showWindow)
-                    if (status?.iosRuntimeBytes ?? 0) > 0 {
-                        Toggle("Include iOS Simulator", isOn: $ios)
-                    }
-                }.disabled(console.running)
-            } else {
-                DisclosureGroup("Include extra home folders") {
-                    TextField("Relative paths separated by commas", text: $paths).textFieldStyle(.roundedBorder)
-                }.font(.callout).disabled(console.running)
-            }
-            HStack {
-                Text("Output").font(.headline)
-                Spacer()
-                Circle().fill(console.running ? Color.orange : console.passed.map { $0 ? Color.green : .red } ?? .secondary)
-                    .frame(width: 7, height: 7)
-                Text(console.status).foregroundStyle(.secondary).font(.callout)
-            }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    Text(console.text.isEmpty ? "Command output will appear here." : console.text)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(console.text.isEmpty ? .secondary : .primary)
-                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(14)
-                    Color.clear.frame(height: 1).id("end")
-                }.onChange(of: console.text) { proxy.scrollTo("end") }
-            }.frame(minHeight: 65).background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 12))
-        }
-    }
-
-    private func chooseFolder() {
-        let picker = NSOpenPanel()
-        picker.canChooseDirectories = true
-        picker.canChooseFiles = false
-        picker.prompt = "Choose root"
-        if picker.runModal() == .OK { folder = picker.url }
-    }
-
-    private func run() {
-        if runner.useTart {
-            guard ready else { return }
-            var args = ["vm", "run"]
-            if showWindow { args.append("--window") }
-            if ios && (status?.iosRuntimeBytes ?? 0) > 0 {
-                args += ["--image", URL.documentsDirectory.appendingPathComponent("TestRelay/VMs/iOS.nosync").path]
-            }
-            console.start(args + ["--", "/bin/sh", "-c", command], cwd: folder)
-            return
-        }
-        let extra = paths.split(separator: ",").flatMap { ["--copy-home", $0.trimmingCharacters(in: .whitespaces)] }
-        console.start(["run"] + extra + ["--", "/bin/sh", "-c", command], cwd: folder)
+    private func select(_ choice: RelayDestination) {
+        guard !locked else { return }
+        do {
+            try choice.save()
+            destination = choice
+            problem = ""
+        } catch { problem = error.localizedDescription }
     }
 }
 
@@ -325,7 +292,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.title = "TestRelay"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.setContentSize(NSSize(width: 850, height: 650))
+        window.setContentSize(NSSize(width: 700, height: 520))
         window.isReleasedWhenClosed = false
         window.center()
         self.window = window

@@ -80,6 +80,7 @@ def main(argv):
     status = commands.add_parser("status", help="Check installed tools and template without starting a VM.")
     status.add_argument("--require-ready", action="store_true", help="Exit with an error when setup is incomplete.")
     status.add_argument("--image", type=Path, help="Check a specific template.")
+    commands.add_parser("test-copy", help="Check selected home paths in a disposable session.").add_argument("engine", choices=("mac", "tart"))
     commands.add_parser("install-tart", help="Install the pinned Tart release privately for this user.")
     commands.add_parser("install-template", help="Download 70.3 GB and prepare the trimmed Xcode 27.3 base.")
     runtime = commands.add_parser("install-runtime", help="Download an Apple runtime inside a new setup VM.")
@@ -111,6 +112,13 @@ def main(argv):
         return 0
     if not worker:
         return supervise(argv)
+    if args.action == "test-copy":
+        if __package__:
+            from . import mirrors
+        else:
+            import mirrors
+        mirrors.check(args.engine)
+        return 0
     if args.action == "agent":
         if __package__:
             from . import vm_agent

@@ -6,7 +6,7 @@ VM image, SSH server, or separate account is required.
 
 ## Choose the environment
 
-Select **Receive tests** on the host and choose **This Mac** or **Tart VM**.
+Select **Remote Access** on the host and choose **Local Mac** or **Tart VM**.
 Stop sharing before switching. Existing pairings carry over, so review clients
 before allowing native access. Only the host chooses the environment.
 
@@ -20,7 +20,7 @@ A missing template or failed VM job never triggers native execution.
 To require a particular environment, use `testrelay test --host mini --engine tart`
 or `--engine mac` with the project and scheme. A mismatch stops before
 the project is uploaded. Without `--host`, the same CLI runs locally and
-defaults to mac. The original `testrelay remote mini` command still works.
+uses the local picker selection, initially Local Mac. The original `testrelay remote mini` command still works.
 
 ## Spare Mac
 
@@ -30,7 +30,7 @@ defaults to mac. The original `testrelay remote mini` command still works.
    desktop available for UI tests. Approve macOS test automation prompts
    locally on the first run.
 2. Copy this build of TestRelay.app to Applications and open it. Select
-   **Receive tests → Start sharing**. Allow local network access and incoming
+   **Remote Access → Start sharing**. Allow local network access and incoming
    connections when macOS asks. The Mac advertises `_testrelay._tcp` on
    Bonjour. The host accepts private IPv4 connections. Use the same trusted
    LAN on both Macs. The app requests that the system stay awake while sharing.
@@ -40,7 +40,7 @@ defaults to mac. The original `testrelay remote mini` command still works.
 
 Closing the window keeps the host active. Use the menu bar to stop sharing,
 or quit the app. Sharing starts off at the next launch. Pairings are kept
-until revoked. In **Receive tests**, use **Cancel test** to interrupt a job
+until revoked. In **Remote Access**, use **Cancel test** to interrupt a job
 or **Revoke** to stop the job and remove that client's access.
 
 ## Sending Mac
@@ -90,7 +90,7 @@ available. An unavailable runner fails the command without executing it locally.
 
 ## Build locations
 
-Open **TestRelay → Receive tests → Locations** on the spare Mac. Default
+Open **TestRelay → Local Mac → Locations** on the spare Mac. Default
 settings put the standard Xcode test build files inside a private job
 directory. No setup is required. Pick an existing folder to move any group
 to a different volume. Use the reset arrow for one row or **Restore defaults**
@@ -161,7 +161,7 @@ retrying. If a job directory was replaced, cleanup stops for inspection.
 - Limits are 512 MiB compressed source, 2 GiB expanded archive, 8 MiB logs
   and 128 MiB returned results.
 
-In This Mac mode, execution is under the logged-in user. Tests and build scripts
+In Local Mac mode, execution is under the logged-in user. Tests and build scripts
 can access the host's files, network, Keychain and desktop. App containers,
 Xcode preferences, system caches, background services and changes outside
 the working directory can persist. A UI test can take focus on the spare

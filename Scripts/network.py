@@ -65,7 +65,17 @@ def hosts(records):
     for alias, peer in known.values():
         print(f"{alias}\t{peer['host']}:{peer['port']}\tsaved")
     if not records and not known:
-        print("No runners found. Start sharing in TestRelay → Receive tests.")
+        print("No runners found. Start sharing in TestRelay → Remote Access.")
+
+
+def selected_engine(base):
+    try:
+        value = (base / "local-engine").read_text().strip()
+    except FileNotFoundError:
+        return "mac"
+    if value not in ("mac", "tart"):
+        raise ValueError("Select Local Mac or Tart VM in TestRelay.")
+    return value
 
 
 def local_test(job, root, results, engine):
@@ -90,7 +100,7 @@ def local_test(job, root, results, engine):
         vm_run.pack_source(jobs.LimitedFile(source, jobs.MAX_PROJECT), root)
         code, log = jobs.run_job(job, source, output, sessions, lambda: False, devices,
                                  overrides=settings if engine == "mac" else {},
-                                 journal=folder / "pending-folders.json", tart=engine == "tart")
+                                 journal=folder / "pending-folders.json", tart=engine == "tart", local=True)
         sys.stdout.buffer.write(log)
         sys.stdout.buffer.flush()
         if output.tell():
@@ -147,8 +157,8 @@ def submit(peer, job, root, results, engine=None):
 
 def main(args):
     os.umask(0o077)
-    if args[:1] == ["_guest"] and len(args) == 2:
-        return jobs.guest_worker(json.loads(args[1]))
+    if args[:1] in (["_guest"], ["_local_guest"]) and len(args) == 2:
+        return jobs.guest_worker(json.loads(args[1]), local=args[0] == "_local_guest")
     if args[:1] in (["_host"], ["_tart_host"]) and len(args) == 2:
         import runner_host
         runner_host.serve(args[1], tart=args[0] == "_tart_host")
@@ -172,7 +182,7 @@ def main(args):
     else:
         test.add_argument("--host", dest="alias", help="Paired Mac name. Omit to run locally.")
     test.add_argument("--engine", choices=("mac", "tart"),
-                      help="Local engine (default mac), or required engine on the paired host.")
+                      help="Override the app selection locally, or require this engine on the paired host.")
     test.add_argument("--project", required=True)
     test.add_argument("--scheme", required=True)
     test.add_argument("--plan", default="")
@@ -187,7 +197,7 @@ def main(args):
         job = {key: getattr(options, key) for key in ("project", "scheme", "plan", "ios", "os")}
         results = locations.result_parent(wire.BASE, options.results)
         if options.alias is None:
-            return local_test(job, Path.cwd(), results, options.engine or "mac")
+            return local_test(job, Path.cwd(), results, options.engine or selected_engine(wire.BASE))
     file = alias_file(options.alias)
     if options.action == "pair":
         invite = (getpass.getpass("Paste the runner invitation (hidden): ") if sys.stdin.isatty()

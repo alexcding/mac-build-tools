@@ -16,10 +16,31 @@ For real XCUITest on a separate desktop, use
 [`testrelay vm run`](#run-a-test-command-in-a-disposable-mac). This
 optional mode works from the CLI.
 
+## Files to mirror
+
+Select **Local Mac** or **Tart VM**, then click **Add** or drop a file or
+folder from your home directory. TestRelay stores the list for that
+environment. For example, `~/.config/demo/settings.json` appears at
+`$HOME/.config/demo/settings.json` in the selected test environment.
+Removing an entry from the list leaves the original untouched.
+
+**Test Copy** makes a temporary copy on the Mac or boots a fresh offline
+Tart VM, transfers the selected files and discards the session. Allow time
+for the VM to boot. The first launch can take several minutes.
+
+The list applies to local `testrelay test` runs. Explicit `--engine mac`
+or `--engine tart` selects that environment for one job. Remote jobs,
+ordinary terminal commands and the separate `run` and `vm run` commands
+do not use these lists. Remote Access leaves the local selection intact.
+
+Choose only files you trust the test code to read. Avoid credentials.
+Links, special files, overlapping entries and TestRelay's private network
+settings are rejected. Local copies require APFS. Changes never sync back.
+
 ## Network test runner
 
 Use a spare Mac as a [native Xcode test runner](NETWORK-RUNNER.md).
-Open **Receive tests → Start sharing** on that Mac, then use
+Open **Remote Access → Start sharing** on that Mac, then use
 `testrelay hosts`, `testrelay pair mini` and `testrelay test --host mini`
 on the sender. The runner uses one temporary workspace and, for iOS, a
 fresh simulated device per run. Xcode, the runtime and the login are shared.

@@ -11,7 +11,7 @@ struct RunnerPanel: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Receive tests from another Mac").font(.title2.bold())
+                    Text("Share this Mac").font(.title2.bold())
                     HStack(spacing: 6) {
                         Circle().fill(runner.address.isEmpty || runner.stopping ? Color.secondary : Color.green)
                             .frame(width: 8, height: 8)
@@ -89,7 +89,7 @@ struct RunnerPanel: View {
             }
         }
         .sheet(isPresented: $locations) { RunnerLocationsEditor() }
-        .alert(runner.useTart ? "Share disposable Tart VMs?" : "Share this Mac for native tests?", isPresented: $confirm) {
+        .alert(runner.useTart ? "Share disposable Tart VMs?" : "Allow tests on this desktop?", isPresented: $confirm) {
             Button("Cancel", role: .cancel) {}
             Button("Start sharing") { runner.start() }
         } message: {
@@ -106,7 +106,7 @@ struct RunnerPanel: View {
 
     private var status: String {
         if runner.stopping { return "Stopping and cleaning up…" }
-        if !runner.active { return "Sharing is off" }
+        if !runner.active { return "Sharing off" }
         return runner.address.isEmpty ? "Starting…" : runner.address
     }
 }

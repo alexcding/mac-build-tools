@@ -186,7 +186,7 @@ def guest_command(job):
     return args
 
 
-def guest_worker(job):
+def guest_worker(job, *, local=False):
     # A separate process owns TART_HOME, the mount and guest for one job.
     import threading
     import vm_cli
@@ -200,6 +200,9 @@ def guest_worker(job):
     root = Path.cwd().parent
     with vm_run.probe.vm_slot(True), (root / "snapshot.tar.gz").open("rb") as stream:
         with vm_run.desktop(image) as name:
+            if local:
+                import mirrors
+                mirrors.send(name, mirrors.sources("tart"))
             return vm_run.run_guest(name, stream, command, "", 1800, result_dir=root / "returned")
 
 
@@ -241,7 +244,7 @@ def check_summary(path, env):
         raise ValueError("Xcode did not confirm any passing tests.")
 
 
-def run_job(job, source, output, parent, cancelled, devices, *, overrides=None, journal=None, tart=False):
+def run_job(job, source, output, parent, cancelled, devices, *, overrides=None, journal=None, tart=False, local=False):
     validate(job)
     with locations.session(parent, overrides or {}, journal or parent / "pending-folders.json") as paths:
         root = paths.root
@@ -260,11 +263,14 @@ def run_job(job, source, output, parent, cancelled, devices, *, overrides=None, 
                 shutil.copyfileobj(source, archive)
             env = installed_environment()
             args = [sys.executable, "-IB", str(Path(__file__).with_name("network.py")),
-                    "_guest", json.dumps(job)]
+                    "_local_guest" if local else "_guest", json.dumps(job)]
             code, log = run_child(args, root, env, cancelled, tart=True)
             root = root / "returned"
         else:
             env = environment(paths)
+            if local:
+                import mirrors
+                mirrors.snapshot(mirrors.sources("mac"), paths.home)
             with devices.destination(job) as device:
                 if cancelled():
                     raise InterruptedError("Run cancelled.")

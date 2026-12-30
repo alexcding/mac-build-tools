@@ -42,3 +42,39 @@ import Testing
     #expect(installed.ready)
     #expect(installed.subtitle.contains("iOS"))
 }
+
+@Test func remoteAccessDoesNotReplaceTheLocalEngine() throws {
+    try Workspace.withTemporaryRoot { tmp in
+        let file = tmp.root.appendingPathComponent("prefs/local-engine")
+        #expect(RelayDestination.load(from: file) == .mac)
+        try RelayDestination.tart.save(to: file)
+        try RelayDestination.remote.save(to: file)
+        #expect(RelayDestination.load(from: file) == .tart)
+        try RelayDestination.mac.save(to: file)
+        #expect(RelayDestination.load(from: file) == .mac)
+    }
+}
+
+@Test func mirrorPathsStayRelativeAndSeparate() throws {
+    try Workspace.withTemporaryRoot { tmp in
+        let home = tmp.root.resolvingSymlinksInPath()
+        let base = home.appendingPathComponent("private/settings")
+        let local = MirrorPaths(engine: .mac, base: base, home: home)
+        let vm = MirrorPaths(engine: .tart, base: base, home: home)
+        let root = home.appendingPathComponent("Example files")
+        let item = root.appendingPathComponent("one.txt")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("example".utf8).write(to: item)
+        let items = try local.adding([item, item], to: [])
+        #expect(items == ["Example files/one.txt"])
+        try local.save(items, replacing: [])
+        #expect(try local.read() == items)
+        #expect(try vm.read().isEmpty)
+        #expect(throws: Failure.self) { try local.adding([root], to: items) }
+        #expect(throws: Failure.self) { try local.adding([home, base], to: []) }
+        #expect(throws: Failure.self) { try local.adding([base.deletingLastPathComponent()], to: []) }
+        #expect(throws: Failure.self) { try local.save([], replacing: []) }
+        try local.save([], replacing: items)
+        #expect(try Data(contentsOf: item) == Data("example".utf8))
+    }
+}
