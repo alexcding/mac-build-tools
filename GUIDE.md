@@ -780,3 +780,32 @@ TESTRELAY_TEST_IOS_CLI="$app/Contents/MacOS/testrelay" \
 ```
 
 [MIT license](LICENSE)
+
+## Package a release
+
+Build on Apple Silicon. From the repository root, choose a new output folder.
+The local command produces an ad hoc signed DMG and ZIP with the CLI in both,
+plus SHA256SUMS and release.json.
+
+```sh
+set -o pipefail
+app=$(Scripts/package.sh | tail -1)
+Scripts/release.sh --local "$app" .build/distribution-local
+```
+
+For distribution, use a Developer ID Application identity in the signing
+Mac's keychain and an existing notarytool profile.
+
+```sh
+SIGNING_IDENTITY='Developer ID Application: YOUR NAME (TEAMID)' \
+NOTARY_PROFILE='YOUR_PROFILE' \
+Scripts/release.sh --sign "$app" .build/distribution-signed
+```
+
+Alternatively, set NOTARY_KEY to an App Store Connect API key file path
+and provide API_KEY_ID and API_ISSUER_ID instead of NOTARY_PROFILE.
+Keep the key outside the repository. The script signs the helper, test
+bundle and app, submits the app and DMG to Apple and staples both tickets.
+Only publish the files after the script succeeds. Check the distribution
+field in release.json and run `shasum -a 256 -c SHA256SUMS` in the output
+folder before publishing.
