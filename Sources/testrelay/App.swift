@@ -106,144 +106,122 @@ final class Console: ObservableObject {
     }
 }
 
-private enum Mode: String, CaseIterable {
-    case local = "Command", demo = "Input demo", runner = "Test runner"
-    var icon: String {
-        switch self {
-        case .local: "terminal"
-        case .demo: "cursorarrow.click"
-        case .runner: "network"
-        }
-    }
-}
-
 struct Dashboard: View {
-    var openDisplay: () -> Void = {}
     @ObservedObject var runner = NetworkRunner()
+    @ObservedObject var power = HostPower()
+    @State private var settings = false
     @StateObject private var console = Console()
-    @State private var mode: Mode = .local
+    @StateObject private var installer = Console()
+    @State private var status: TartStatus?
+    @State private var receive = false
     @State private var folder: URL?
-    @State private var command = "whoami; pwd; command -v swift cargo bun node"
+    @State private var command = "swift test"
     @State private var paths = ""
-    @State private var frame: NSImage?
+    @State private var showWindow = false
+    @State private var ios = false
+
+    private var ready: Bool { !runner.useTart || (status?.ready == true && !installer.running) }
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                Image(systemName: "shippingbox.fill").font(.system(size: 30)).foregroundStyle(.tint)
-                Text("TestRelay").font(.headline).padding(.bottom, 19)
-                ForEach(Mode.allCases, id: \.self) { item in
-                    Button {
-                        mode = item
-                        frame = nil
-                        console.text = ""
-                        console.status = "Idle"
-                        console.passed = nil
-                    } label: {
-                        Label(item.rawValue, systemImage: item.icon)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 10).padding(.vertical, 8)
-                            .background(mode == item ? Color.accentColor.opacity(0.15) : .clear, in: .rect(cornerRadius: 8))
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(console.running)
-                }
+        VStack(alignment: .leading, spacing: 20) {
+            HStack {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 44, height: 44)
+                Text("TestRelay").font(.system(size: 20, weight: .bold))
                 Spacer()
-                Button(action: openDisplay) {
-                    Label("Virtual desktop", systemImage: "display.2")
-                }.help("Open a workspace inside a window without creating another monitor")
-                Label(NSUserName(), systemImage: "person.crop.circle").foregroundStyle(.secondary)
-            }.padding(18).frame(width: 188).background(.regularMaterial)
+                Picker("Task", selection: $receive) {
+                    Label("Run locally", systemImage: "terminal").tag(false)
+                    Label("Receive tests", systemImage: "antenna.radiowaves.left.and.right").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 310).controlSize(.large)
+                    .disabled(console.running || runner.active)
+                Button { settings.toggle() } label: {
+                    Image(systemName: "gearshape").font(.title3).frame(width: 28, height: 28)
+                }.buttonStyle(.plain).help("Startup and display")
+                    .accessibilityLabel("Startup and display")
+                    .popover(isPresented: $settings) { HostSettings(power: power) }
+            }
+            EnvironmentView(runner: runner, status: $status, installer: installer,
+                            locked: console.running || runner.active)
+            if power.locked == true && !runner.useTart {
+                Label("Unlock this Mac to run native UI tests.", systemImage: "lock.fill").foregroundStyle(.orange)
+            }
             Divider()
-            if mode == .runner {
-                RunnerPanel(runner: runner)
+            if receive {
+                RunnerPanel(runner: runner, ready: ready)
             } else {
                 commandPanel
             }
-        }.frame(minWidth: 790, minHeight: 580).background(Color(nsColor: .windowBackgroundColor))
+        }
+        .padding(.horizontal, 29).padding(.vertical, 22)
+        .frame(minWidth: 760, minHeight: 570)
+        .background(Color(nsColor: .windowBackgroundColor))
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             console.cancel()
+            installer.cancel()
         }
     }
 
     private var commandPanel: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            Text(mode == .local ? "Disposable workspace" : "Offscreen AppKit test").font(.title2.bold())
-            if mode == .local {
-                Text("Run as \(NSUserName()) with a temporary home. TestRelay deletes the copy when the command ends.")
-                    .fixedSize(horizontal: false, vertical: true)
-                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
-                    GridRow {
-                        Text("Project root").foregroundStyle(.secondary)
-                        HStack {
-                            Text(folder?.path ?? "Select a folder").lineLimit(1).truncationMode(.middle)
-                            Spacer()
-                            Button("Choose…") { chooseFolder() }
-                        }
-                    }
-                    GridRow {
-                        Text("Shell command").foregroundStyle(.secondary)
-                        TextField("Command", text: $command)
-                    }
-                    GridRow {
-                        Text("Also copy").foregroundStyle(.secondary)
-                        TextField("Optional home paths, e.g. .config/mytool, .editorconfig", text: $paths)
-                    }
-                }.textFieldStyle(.roundedBorder).disabled(console.running)
-                VStack(alignment: .leading, spacing: 7) {
-                    Label("Copied · Project, user apps and common CLI executables", systemImage: "doc.on.doc")
-                    Label("Shared · Global apps, installed runtimes, desktop and input", systemImage: "display")
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                    .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10))
-                Text("Direct writes are limited to the copy. Apps opened through macOS and system services can still change your Mac. Use trusted commands only.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("The test edits a field and presses a button in a detached view. Its orange pointer and text focus stay inside that view. This works with TestRelayKit test code only.")
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Circle().fill(console.running ? Color.orange : console.passed.map { $0 ? Color.green : .red } ?? .secondary)
-                    .frame(width: 8, height: 8)
-                Text(console.status).fontWeight(.medium)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Run a command locally").font(.title2.bold())
+                    Text(runner.useTart ? "Send a Git snapshot to an offline VM. The VM is deleted when the command ends." :
+                        "Run in a temporary copy. Apps and tests can still access this desktop.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer()
-                if console.running { Button("Stop") { console.cancel() } }
-                else {
-                    Button(mode == .local ? "Run command" : "Run demo") { run() }
-                        .buttonStyle(.borderedProminent).keyboardShortcut(.return)
-                        .disabled(mode == .local && (folder == nil || command.isEmpty))
+                if console.running {
+                    Button("Stop") { console.cancel() }.controlSize(.large)
+                } else {
+                    Button { run() } label: { Label("Run", systemImage: "play.fill").padding(.horizontal, 9) }
+                        .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.return)
+                        .disabled(!ready || folder == nil || command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            if mode == .demo || frame != nil {
-                ZStack {
-                    Color.black.opacity(0.08)
-                    if let frame {
-                        Image(nsImage: frame).resizable().scaledToFit()
-                    } else {
-                        Label("Test view", systemImage: "cursorarrow.click").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 11) {
+                HStack {
+                    Image(systemName: "folder.fill").foregroundStyle(.blue)
+                    Text(folder?.path ?? (runner.useTart ? "Choose a Git project" : "Choose a project folder"))
+                        .foregroundStyle(folder == nil ? .secondary : .primary).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button("Choose…") { chooseFolder() }
+                }
+                Divider()
+                HStack {
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                    TextField("Shell command", text: $command).font(.system(.body, design: .monospaced)).textFieldStyle(.plain)
+                }
+            }.padding(15).background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.secondary.opacity(0.16)))
+                .disabled(console.running)
+            if runner.useTart {
+                HStack {
+                    Toggle("Show VM window", isOn: $showWindow)
+                    if (status?.iosRuntimeBytes ?? 0) > 0 {
+                        Toggle("Include iOS Simulator", isOn: $ios)
                     }
-                }.frame(height: mode == .demo ? 255 : 112).clipShape(.rect(cornerRadius: 10))
+                }.disabled(console.running)
+            } else {
+                DisclosureGroup("Include extra home folders") {
+                    TextField("Relative paths separated by commas", text: $paths).textFieldStyle(.roundedBorder)
+                }.font(.callout).disabled(console.running)
+            }
+            HStack {
+                Text("Output").font(.headline)
+                Spacer()
+                Circle().fill(console.running ? Color.orange : console.passed.map { $0 ? Color.green : .red } ?? .secondary)
+                    .frame(width: 7, height: 7)
+                Text(console.status).foregroundStyle(.secondary).font(.callout)
             }
             ScrollViewReader { proxy in
                 ScrollView {
-                    Text(console.text.isEmpty ? "Output will appear here." : console.text)
+                    Text(console.text.isEmpty ? "Command output will appear here." : console.text)
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(console.text.isEmpty ? .secondary : .primary)
-                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(14)
                     Color.clear.frame(height: 1).id("end")
                 }.onChange(of: console.text) { proxy.scrollTo("end") }
-            }.background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10))
-        }.padding(24)
-        .task(id: console.running) {
-            guard console.running, let pid = console.pid else { return }
-            while !Task.isCancelled {
-                let data = await Task.detached(priority: .utility) {
-                    guard let item = Activity.current().first(where: { $0.pid == pid }),
-                          case let .image(data) = CardContent.load(item) else { return Data?.none }
-                    return data
-                }.value
-                guard !Task.isCancelled, console.pid == pid else { return }
-                if let data { frame = NSImage(data: data) }
-                try? await Task.sleep(for: .milliseconds(mode == .demo ? 150 : 600))
-            }
+            }.frame(minHeight: 65).background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 12))
         }
     }
 
@@ -256,8 +234,16 @@ struct Dashboard: View {
     }
 
     private func run() {
-        frame = nil
-        if mode == .demo { console.start(["demo"], cwd: nil); return }
+        if runner.useTart {
+            guard ready else { return }
+            var args = ["vm", "run"]
+            if showWindow { args.append("--window") }
+            if ios && (status?.iosRuntimeBytes ?? 0) > 0 {
+                args += ["--image", URL.documentsDirectory.appendingPathComponent("TestRelay/VMs/iOS.nosync").path]
+            }
+            console.start(args + ["--", "/bin/sh", "-c", command], cwd: folder)
+            return
+        }
         let extra = paths.split(separator: ",").flatMap { ["--copy-home", $0.trimmingCharacters(in: .whitespaces)] }
         console.start(["run"] + extra + ["--", "/bin/sh", "-c", command], cwd: folder)
     }
@@ -268,6 +254,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var window: NSWindow?
     private var menuBar: MenuBar?
     private let runner = NetworkRunner()
+    private let power = HostPower()
+    var displayOverride: DisplayPolicy?
     var menuOnly = false
     var previewOnly = false
     var unitPreview = false
@@ -313,6 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             desktop.open(extended: extended)
             return
         }
+        if !previewOnly { power.start(override: displayOverride) }
         menuBar = MenuBar(desktop: desktop, runner: runner) { [weak self] in self?.showDashboard() }
         if previewOnly {
             desktop.open(extended: extended, unitPreview: unitPreview)
@@ -331,10 +320,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func makeDashboard() -> NSWindow {
-        let view = Dashboard(openDisplay: { [weak self] in self?.desktop.open() }, runner: runner)
+        let view = Dashboard(runner: runner, power: power)
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.title = "TestRelay"
-        window.setContentSize(NSSize(width: 850, height: 620))
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.setContentSize(NSSize(width: 850, height: 650))
         window.isReleasedWhenClosed = false
         window.center()
         self.window = window
@@ -357,6 +348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         runner.stop()
+        power.stop()
         desktop.end()
     }
 
@@ -364,10 +356,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 @MainActor
-func launchApp(menuOnly: Bool = false, previewOnly: Bool = false, unitPreview: Bool = false, isolated: Bool = false, guestBase: URL? = nil, extended: Bool = false, background: Bool = false, checkDisplay: Bool = false, script: DesktopScript? = nil) {
+func launchApp(menuOnly: Bool = false, displayOverride: DisplayPolicy? = nil, previewOnly: Bool = false, unitPreview: Bool = false, isolated: Bool = false, guestBase: URL? = nil, extended: Bool = false, background: Bool = false, checkDisplay: Bool = false, script: DesktopScript? = nil) {
     let app = NSApplication.shared
     let delegate = AppDelegate()
     delegate.menuOnly = menuOnly
+    delegate.displayOverride = displayOverride
     delegate.previewOnly = previewOnly
     delegate.unitPreview = unitPreview
     delegate.isolated = isolated

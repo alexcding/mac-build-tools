@@ -24,7 +24,7 @@ import runner_wire as wire
 
 
 class Host:
-    def __init__(self, folder, name, emit, *, address="127.0.0.1", run=None):
+    def __init__(self, folder, name, emit, *, address="127.0.0.1", run=None, tart=False):
         wire.prepare(folder)
         self.lock = (folder / "host.lock").open("a")
         fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -35,10 +35,16 @@ class Host:
             wire.prepare(self.sessions)
         journal = folder / "pending-folders.json"
         locations.cleanup(journal)
-        self.devices = Devices(folder, XcodeDevices(jobs.installed_environment(settings.get("xcode"))))
-        self.devices.cleanup()
+        self.engine = "tart" if tart else "mac"
         self.name, self.emit = name, emit
-        self.run = run or partial(jobs.run_job, overrides=settings, journal=journal)
+        if tart:
+            jobs.guest_image(False)
+            self.devices = None
+            self.run = partial(jobs.run_job, overrides={}, journal=journal, tart=True)
+        else:
+            self.devices = Devices(folder, XcodeDevices(jobs.installed_environment(settings.get("xcode"))))
+            self.devices.cleanup()
+            self.run = run or partial(jobs.run_job, overrides=settings, journal=journal)
         self.tls, self.pin = wire.server_identity(folder)
         self.invite = None
         self.mutex = threading.RLock()
@@ -182,7 +188,7 @@ class Host:
                 raise ValueError("Invalid test request.")
             jobs.validate(job)
             with tempfile.TemporaryFile(dir=self.sessions) as source, tempfile.TemporaryFile(dir=self.sessions) as output:
-                wire.send(sock, ready=True)
+                wire.send(sock, ready=True, engine=self.engine)
                 wire.copy_in(sock, source, size, stopped)
                 self.stage(key, "Queued")
                 deadline = time.monotonic() + 2400
@@ -210,14 +216,14 @@ class Host:
                 wire.copy_out(sock, output)
 
 
-def serve(name):
+def serve(name, *, tart=False):
     def emit(message):
         with contextlib.suppress(BrokenPipeError):
             print(json.dumps(message), flush=True)
 
     if os.getuid() == 0:
         raise ValueError("Run as the logged-in test user.")
-    host = Host(wire.BASE / "Host", name, emit, address="0.0.0.0")
+    host = Host(wire.BASE / "Host", name, emit, address="0.0.0.0", tart=tart)
     host.start()
     try:
         # The app owns the sole writer. A lost app cancels tests and stops sharing.

@@ -19,8 +19,8 @@ optional mode works from the CLI.
 ## Network test runner
 
 Use a spare Mac as a [native Xcode test runner](NETWORK-RUNNER.md).
-Open **Test runner → Start sharing** on that Mac, then use
-`testrelay hosts`, `testrelay pair mini` and `testrelay remote mini`
+Open **Receive tests → Start sharing** on that Mac, then use
+`testrelay hosts`, `testrelay pair mini` and `testrelay test --host mini`
 on the sender. The runner uses one temporary workspace and, for iOS, a
 fresh simulated device per run. Xcode, the runtime and the login are shared.
 
@@ -38,8 +38,7 @@ head -1 README.md
 ```
 
 The original README still starts with `# TestRelay`. The demo runs three
-text and button checks. To watch, open the app and choose **Input demo → Run
-demo**, or select the running job from the menu bar. No Screen Recording or
+text and button checks. To watch, select the running job from the menu bar. No Screen Recording or
 Accessibility approval is needed for the demo.
 
 `Scripts/package.sh` uses Xcode to bundle DesktopProbe.app inside an ad hoc
@@ -150,7 +149,7 @@ when `TESTRELAY_FRAME` is set. Dashboard and menu previews read this file
 
 ## Watch an AppKit unit test
 
-In the packaged app, open **Virtual desktop → Automation → Run unit test**.
+Run `testrelay display`, then choose **Automation → Run unit test**.
 To launch straight into the test, run the executable in the packaged app.
 
 ```sh
@@ -173,7 +172,7 @@ launch apps with `XCUIApplication`, use the VM option below.
 
 ## Desktop inside a window
 
-Open **Virtual desktop** in the sidebar or run `testrelay display`. The
+Run `testrelay display` to open the legacy workspace viewer. The
 default viewer draws its own Dock, desktop icons and windows. No extra display,
 Screen Recording, Accessibility grant or separate login is needed. There is
 no screen stream in this mode. Input goes to ordinary local controls.
@@ -809,3 +808,34 @@ bundle and app, submits the app and DMG to Apple and staples both tickets.
 Only publish the files after the script succeeds. Check the distribution
 field in release.json and run `shasum -a 256 -c SHA256SUMS` in the output
 folder before publishing.
+
+## Startup and display
+
+Open the gear in the dashboard for **Startup and display**. Launch at
+login uses macOS Login Items and starts the app after sign-in. It never
+enables sharing automatically. Install the app in Applications before
+registering it. Approve the item in System Settings if prompted.
+
+These CLI examples start the app. Choose at most one sleep flag. The CLI
+display override lasts for this process, while the setting in the app
+persists. Login registration persists until disabled.
+
+```sh
+testrelay app --launch-at-login --keep-mac-awake
+testrelay app --no-launch-at-login
+testrelay app --menu-bar --keep-awake
+testrelay app --dim-display
+testrelay app --allow-sleep
+```
+
+- **Keep Mac awake** lets the display sleep. This works for headless Tart.
+- **Keep display awake** requests that macOS avoid idle system and display sleep.
+- **Dim display** keeps the display awake and covers all screens with a dark
+  overlay after 30 seconds of inactivity. Move the mouse to remove it.
+  The overlay can appear in screenshots. It doesn't change hardware brightness
+  or block input. The first click or key still reaches the active app.
+- **Allow sleep** uses system defaults. Network sharing independently keeps
+  the Mac awake until sharing stops.
+
+The app never unlocks a session, stores a login password or changes lock
+settings. Use an unlocked desktop for native UI tests.

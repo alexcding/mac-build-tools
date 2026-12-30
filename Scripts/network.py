@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -IB
-"""TestRelay network tests. Standalone, with no VM or external service."""
+"""Run Xcode tests locally or on a paired TestRelay host."""
 import argparse
+import fcntl
 import getpass
 import json
 import os
@@ -64,10 +65,51 @@ def hosts(records):
     for alias, peer in known.values():
         print(f"{alias}\t{peer['host']}:{peer['port']}\tsaved")
     if not records and not known:
-        print("No runners found. Start sharing in TestRelay → Test runner.")
+        print("No runners found. Start sharing in TestRelay → Receive tests.")
 
 
-def submit(peer, job, root, results):
+def local_test(job, root, results, engine):
+    # Local execution uses the same job contract without a listener or pairing.
+    from runner_devices import Devices, XcodeDevices
+    if engine not in ("mac", "tart"):
+        raise ValueError("Choose mac or tart.")
+    jobs.validate(job)
+    folder = wire.BASE / "Local"
+    wire.prepare(folder)
+    with (folder / "run.lock").open("a") as lock, tempfile.TemporaryFile() as source, \
+            tempfile.TemporaryFile() as output:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        settings = locations.host_settings(folder)
+        sessions = settings.get("sessions", folder / "Sessions.noindex")
+        if "sessions" not in settings:
+            wire.prepare(sessions)
+        devices = None
+        if engine == "mac":
+            devices = Devices(folder, XcodeDevices(jobs.installed_environment(settings.get("xcode"))))
+            devices.cleanup()
+        vm_run.pack_source(jobs.LimitedFile(source, jobs.MAX_PROJECT), root)
+        code, log = jobs.run_job(job, source, output, sessions, lambda: False, devices,
+                                 overrides=settings if engine == "mac" else {},
+                                 journal=folder / "pending-folders.json", tart=engine == "tart")
+        sys.stdout.buffer.write(log)
+        sys.stdout.buffer.flush()
+        if output.tell():
+            save_results(output, results)
+        return code
+
+
+def save_results(archive, results):
+    results.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="run-", dir=results)).resolve()
+    try:
+        jobs.unpack(archive, directory, result=True)
+    except BaseException:
+        shutil.rmtree(directory)
+        raise
+    print(f"Result {directory / jobs.RESULT}", file=sys.stderr)
+
+
+def submit(peer, job, root, results, engine=None):
     jobs.validate(job)
     if not (root / job["project"]).is_dir():
         raise ValueError("Run from your Git root with a relative Xcode project path.")
@@ -76,8 +118,11 @@ def submit(peer, job, root, results):
         size = source.tell()
         with wire.connect(peer) as sock:
             wire.send(sock, action="test", id=peer["id"], token=peer["token"], job=job, size=size)
-            if response(sock).get("ready") is not True:
+            reply = response(sock)
+            if reply.get("ready") is not True:
                 raise ValueError("Runner rejected the project.")
+            if engine and reply.get("engine") != engine:
+                raise ValueError(f"Runner did not confirm {engine}. No project sent. Check the host environment.")
             print(f"Sending {size / 1048576:.1f} MiB to {peer['host']}. Waiting for Xcode…",
                   file=sys.stderr, flush=True)
             sock.settimeout(60)
@@ -92,16 +137,9 @@ def submit(peer, job, root, results):
             sys.stdout.buffer.write(log)
             sys.stdout.buffer.flush()
             if done["result"]:
-                results.mkdir(mode=0o700, parents=True, exist_ok=True)
-                directory = Path(tempfile.mkdtemp(prefix="run-", dir=results)).resolve()
-                try:
-                    with tempfile.TemporaryFile() as archive:
-                        wire.copy_in(sock, archive, done["result"])
-                        jobs.unpack(archive, directory, result=True)
-                except BaseException:
-                    shutil.rmtree(directory)
-                    raise
-                print(f"Result {directory / jobs.RESULT}", file=sys.stderr)
+                with tempfile.TemporaryFile() as archive:
+                    wire.copy_in(sock, archive, done["result"])
+                    save_results(archive, results)
             elif done["code"] == 0:
                 raise ValueError("Missing Xcode test result.")
             return done["code"]
@@ -109,9 +147,11 @@ def submit(peer, job, root, results):
 
 def main(args):
     os.umask(0o077)
-    if args[:1] == ["_host"] and len(args) == 2:
+    if args[:1] == ["_guest"] and len(args) == 2:
+        return jobs.guest_worker(json.loads(args[1]))
+    if args[:1] in (["_host"], ["_tart_host"]) and len(args) == 2:
         import runner_host
-        runner_host.serve(args[1])
+        runner_host.serve(args[1], tart=args[0] == "_tart_host")
         return 0
     if args[:1] == ["_hosts"] and len(args) == 2:
         hosts(json.loads(args[1]))
@@ -126,8 +166,13 @@ def main(args):
     match.add_argument("alias")
     match.add_argument("--address", help="Override the Bonjour name with the host's IPv4 address.")
     commands.add_parser("forget").add_argument("alias")
-    test = commands.add_parser("remote", help="Run an Xcode test on a trusted Mac.")
-    test.add_argument("alias")
+    test = commands.add_parser("test", aliases=["remote"], help="Run an Xcode test locally or on a paired Mac.")
+    if args[:1] == ["remote"]:
+        test.add_argument("alias")
+    else:
+        test.add_argument("--host", dest="alias", help="Paired Mac name. Omit to run locally.")
+    test.add_argument("--engine", choices=("mac", "tart"),
+                      help="Local engine (default mac), or required engine on the paired host.")
     test.add_argument("--project", required=True)
     test.add_argument("--scheme", required=True)
     test.add_argument("--plan", default="")
@@ -138,6 +183,11 @@ def main(args):
     if options.action == "locations":
         locations.configure(wire.BASE, options)
         return 0
+    if options.action in ("test", "remote"):
+        job = {key: getattr(options, key) for key in ("project", "scheme", "plan", "ios", "os")}
+        results = locations.result_parent(wire.BASE, options.results)
+        if options.alias is None:
+            return local_test(job, Path.cwd(), results, options.engine or "mac")
     file = alias_file(options.alias)
     if options.action == "pair":
         invite = (getpass.getpass("Paste the runner invitation (hidden): ") if sys.stdin.isatty()
@@ -149,8 +199,7 @@ def main(args):
     else:
         if not file.exists():
             raise ValueError("Unknown runner. Use testrelay hosts, then testrelay pair NAME.")
-        job = {key: getattr(options, key) for key in ("project", "scheme", "plan", "ios", "os")}
-        return submit(wire.load(file), job, Path.cwd(), locations.result_parent(wire.BASE, options.results))
+        return submit(wire.load(file), job, Path.cwd(), results, options.engine)
     return 0
 
 

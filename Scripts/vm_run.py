@@ -137,7 +137,7 @@ def confirm_tests(result):
     print(f"Confirmed {passed} passing test{'s' if passed != 1 else ''} in the guest.", flush=True)
 
 
-def run_guest(name, stream, command, version, timeout):
+def run_guest(name, stream, command, version, timeout, *, result_dir=None):
     transfer(name, stream)
     sp.run([probe.TART, "exec", name, "/bin/sh", "-c", EXECUTE,
             "mc-test", ROOT, version, *command], timeout=timeout, check=True)
@@ -149,9 +149,13 @@ def run_guest(name, stream, command, version, timeout):
             not 0 <= int(summary[0]) <= 255 or summary[1:] not in ([], ["result"])):
         raise ValueError("Could not recover the guest test exit status.")
     if summary[1:]:
-        results = Path.home() / "Library/Logs/TestRelay/Tests"
-        results.mkdir(mode=0o700, parents=True, exist_ok=True)
-        out = Path(tempfile.mkdtemp(dir=results, prefix="run-"))
+        if result_dir is None:
+            results = Path.home() / "Library/Logs/TestRelay/Tests"
+            results.mkdir(mode=0o700, parents=True, exist_ok=True)
+            out = Path(tempfile.mkdtemp(dir=results, prefix="run-"))
+        else:
+            out = result_dir
+            out.mkdir(mode=0o700)
         try:
             probe.receive_result(name, out, result=RESULT, source=ROOT)
         except BaseException:

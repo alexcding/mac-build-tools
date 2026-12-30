@@ -134,6 +134,39 @@ class SessionTests(unittest.TestCase):
         self.assertNotEqual(*seen)
         self.assertEqual(list(self.inventory.names), [self.inventory.existing])
 
+    def test_vm_job_does_not_use_host_devices_or_fallback(self):
+        def guest(args, root, env, cancelled, *, tart):
+            self.assertTrue(tart)
+            self.assertEqual(args[-2], "_guest")
+            self.assertEqual(json.loads(args[-1]), PHONE)
+            self.assertTrue((root / "snapshot.tar.gz").is_file())
+            return 65, b"guest failure"
+        with patch.object(jobs, "guest_image") as image, patch.object(jobs, "run_child", guest):
+            result = jobs.run_job(PHONE, archive({"Demo.xcodeproj/project.pbxproj": b"data"}),
+                                  io.BytesIO(), self.root, lambda: False, None, tart=True)
+            image.assert_called_once_with(PHONE["ios"])
+            self.assertEqual(result, (65, b"guest failure"))
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertFalse(self.inventory.calls)
+
+    def test_missing_template_stops_before_launch(self):
+        with patch.object(jobs, "guest_image", side_effect=ValueError("no image")), \
+                patch.object(jobs, "run_child") as child:
+            with self.assertRaisesRegex(ValueError, "no image"):
+                jobs.run_job(MAC, archive({"Demo.xcodeproj/project.pbxproj": b"data"}),
+                             io.BytesIO(), self.root, lambda: False, None, tart=True)
+            child.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_guest_destinations(self):
+        self.assertIn("platform=macOS", jobs.guest_command(MAC))
+        args = jobs.guest_command(dict(PHONE, plan="UI checks"))
+        self.assertIn("platform=iOS Simulator,name=iPhone 18 Pro,OS=27.3", args)
+        self.assertIn("UI checks", args)
+        self.assertIn("/private/tmp/testrelay-tests/Tests.xcresult", args)
+        with self.assertRaises(ValueError):
+            jobs.guest_command(dict(PHONE, ios="Phone,id=other"))
+
     def test_bad_archives(self):
         for entry in [{"../escape": b""}, {"/absolute": b""}, {"a": "../escape", "b": b"x"},
                       {"symlink": "dir", "symlink/file": b"x"}, {"a": "a", "b": b"x"}]:
@@ -229,6 +262,18 @@ class NetworkTests(unittest.TestCase):
         self.host.command("revoke", peer["id"])
         with self.assertRaisesRegex(ValueError, "denied"):
             self.invoke(peer)
+        self.assertEqual(self.started, 0)
+
+    def test_engine_mismatch_rejected_before_upload(self):
+        peer = self.pair()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / MAC["project"]).mkdir()
+            with patch.object(network.vm_run, "pack_source", side_effect=lambda out, _: out.write(b"job")), \
+                    patch.object(wire, "copy_out") as upload:
+                with self.assertRaisesRegex(ValueError, "No project sent"):
+                    network.submit(peer, MAC, root, root, "tart")
+                upload.assert_not_called()
         self.assertEqual(self.started, 0)
 
     def test_two_clients_run_serially(self):

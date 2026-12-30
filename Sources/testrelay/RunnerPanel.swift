@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RunnerPanel: View {
     @ObservedObject var runner: NetworkRunner
+    var ready = true
     @State private var confirm = false
     @State private var locations = false
     @State private var revoking: NetworkRunner.Client?
@@ -10,7 +11,7 @@ struct RunnerPanel: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Test runner").font(.title2.bold())
+                    Text("Receive tests from another Mac").font(.title2.bold())
                     HStack(spacing: 6) {
                         Circle().fill(runner.address.isEmpty || runner.stopping ? Color.secondary : Color.green)
                             .frame(width: 8, height: 8)
@@ -24,25 +25,26 @@ struct RunnerPanel: View {
                 if runner.active {
                     Button("Stop sharing") { runner.stop() }.disabled(runner.stopping)
                 } else {
-                    Button("Start sharing") { confirm = true }.buttonStyle(.borderedProminent)
+                    Button("Start sharing") { confirm = true }.buttonStyle(.borderedProminent).disabled(!ready)
                 }
             }
             if !runner.problem.isEmpty { Text(runner.problem).foregroundStyle(.red).textSelection(.enabled) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Label("One Xcode test run at a time", systemImage: "macmini")
-                            .font(.headline)
-                        Text("Each run gets a temporary project, build data and package caches. iOS tests use a new device that is deleted after testing.")
-                        Text("Tests run as \(NSUserName()) on this desktop. They can access files, Keychain and network services. Only pair Macs and run projects you trust.")
+                        Label(runner.useTart ? "One disposable VM per test run" : "One Xcode test at a time", systemImage: runner.useTart ? "square.stack.3d.up" : "macmini").font(.headline)
+                        Text(runner.useTart ? "Each project runs in an offline Mac. iOS tests need the iOS template. Build locations inside the guest are temporary." : "Paired Macs can run code as you, including tests that use this desktop and access your files. Only pair Macs you trust.")
                             .foregroundStyle(.secondary)
+                        if runner.active { Text("Stop sharing to change the environment.").fontWeight(.medium) }
                     }.font(.callout).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                         .padding(15).background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
-                    HStack {
-                        Text("Paired Macs").font(.headline)
-                        Spacer()
-                        Button("New invitation") { runner.send("invite") }
-                            .disabled(runner.address.isEmpty || runner.stopping || !runner.invitation.isEmpty)
+                    if runner.active {
+                        HStack {
+                            Text("Paired Macs").font(.headline)
+                            Spacer()
+                            Button("New invitation") { runner.send("invite") }
+                                .disabled(runner.address.isEmpty || runner.stopping || !runner.invitation.isEmpty)
+                        }
                     }
                     if !runner.invitation.isEmpty {
                         HStack {
@@ -68,30 +70,30 @@ struct RunnerPanel: View {
                         }
                         Divider()
                     }
-                    if runner.clients.isEmpty {
-                        Text(runner.active ? "No Macs paired yet." : "Start sharing to manage paired Macs.")
+                    if runner.clients.isEmpty && runner.active {
+                        Text("No Macs paired yet.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     VStack(alignment: .leading, spacing: 9) {
-                        Text("Connect from another Mac").font(.headline)
-                        Text("Run these commands in Terminal on the other Mac. Paste the private invitation when prompted. Choose any short name in place of mini.")
+                        Text("Connect another Mac").font(.headline)
+                        Text("Start sharing, then copy a new invitation. Run these commands on the sending Mac and paste the invitation when prompted. Pair once per Mac.")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Text("testrelay hosts\ntestrelay pair mini").font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                        Button("Copy CLI path") {
+                        Text("export PATH=\"/Applications/TestRelay.app/Contents/MacOS:$PATH\"\ntestrelay hosts\ntestrelay pair mini").font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                        Button("Copy commands") {
                             let board = NSPasteboard.general
                             board.clearContents()
-                            board.setString(toolURL.path, forType: .string)
+                            board.setString("export PATH=\"/Applications/TestRelay.app/Contents/MacOS:$PATH\"\ntestrelay hosts\ntestrelay pair mini", forType: .string)
                         }.disabled(!runner.invitation.isEmpty)
                     }.padding(.top, 5)
                 }.padding(.trailing, 6)
             }
-        }.padding(24)
+        }
         .sheet(isPresented: $locations) { RunnerLocationsEditor() }
-        .alert("Share this Mac for native tests?", isPresented: $confirm) {
+        .alert(runner.useTart ? "Share disposable Tart VMs?" : "Share this Mac for native tests?", isPresented: $confirm) {
             Button("Cancel", role: .cancel) {}
             Button("Start sharing") { runner.start() }
         } message: {
-            Text("This Mac will appear on the local network. Each paired Mac can run code with your account’s permissions until you revoke it. Closing this window keeps sharing active. Quit the app to stop.")
+            Text(runner.useTart ? "Paired Macs can start offline VMs here. Each VM is deleted after testing. Sharing stays on when you close this window." : "All paired Macs, including those paired for Tart, can run code with your account’s permissions. Closing the window keeps sharing active.")
         }
         .alert("Revoke this Mac?", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
                presenting: revoking) { client in
@@ -104,7 +106,7 @@ struct RunnerPanel: View {
 
     private var status: String {
         if runner.stopping { return "Stopping and cleaning up…" }
-        if !runner.active { return "Sharing off" }
+        if !runner.active { return "Sharing is off" }
         return runner.address.isEmpty ? "Starting…" : runner.address
     }
 }

@@ -22,3 +22,23 @@ import Testing
     #expect(throws: Failure.self) { try MCP.arguments("testrelay_run", ["argv": ["pwd"], "workspace-only": true]) }
     #expect(throws: Failure.self) { try MCP.arguments("testrelay_worker", [:]) }
 }
+
+@Test func displayModesAreExclusive() throws {
+    #expect(try DisplayPolicy.parse(["--menu-bar"]) == nil)
+    #expect(try DisplayPolicy.parse(["--menu-bar", "--dim-display"]) == .dim)
+    #expect(throws: Failure.self) { try DisplayPolicy.parse(["--keep-awake", "--dim-display"]) }
+    #expect(DisplayPolicy.system.options.isEmpty)
+    #expect(DisplayPolicy.computer.options.contains(.idleSystemSleepDisabled))
+    #expect(!DisplayPolicy.computer.options.contains(.idleDisplaySleepDisabled))
+    #expect(DisplayPolicy.dim.options.contains(.idleDisplaySleepDisabled))
+}
+
+@Test func vmSetupMustBeReadyBeforeUse() {
+    let absent = TartStatus(supported: true, tart: nil, templateBytes: 123, iosRuntimeBytes: 0,
+                            canInstallRuntime: false, issue: nil)
+    #expect(!absent.ready)
+    let installed = TartStatus(supported: true, tart: "/tart", templateBytes: 123, iosRuntimeBytes: 42,
+                               canInstallRuntime: false, issue: nil)
+    #expect(installed.ready)
+    #expect(installed.subtitle.contains("iOS"))
+}

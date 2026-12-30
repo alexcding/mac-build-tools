@@ -4,7 +4,9 @@ import Foundation
 let usage = """
 TestRelay • Disposable workspaces for macOS
 
-  testrelay run [--copy-home RELATIVE_PATH ...] -- COMMAND [ARG ...]
+  testrelay test [--host NAME] [--engine mac|tart] --project PATH --scheme SCHEME [--plan PLAN] [--ios MODEL [--os VERSION]] [--results FOLDER]
+  testrelay run --engine tart [--window] [--image FOLDER] -- COMMAND [ARG ...]
+  testrelay run [--engine mac] [--copy-home RELATIVE_PATH ...] -- COMMAND [ARG ...]
   testrelay run --workspace-only -- COMMAND [ARG ...]
   testrelay locations [--reset] [--sessions FOLDER] [--derived FOLDER] [--results FOLDER] ...
   testrelay hosts
@@ -20,7 +22,8 @@ TestRelay • Disposable workspaces for macOS
   testrelay display --background [--virtual-display [--check | --script FILE.json]]
   testrelay display (--isolated | --simulator) [--base LOCAL_VM_FOLDER]
   testrelay display [--unit-test | --extended | --check | --script FILE.json [--app PATH.app]]
-  testrelay app [--menu-bar]
+  testrelay app [--menu-bar] [--launch-at-login | --no-launch-at-login]
+                [--allow-sleep | --keep-mac-awake | --keep-awake | --dim-display]
   testrelay mcp --root PROJECT_DIRECTORY
 
 Run from the project root. Use trusted projects only.
@@ -41,7 +44,9 @@ func main(_ args: [String]) throws -> Int32 {
     case "hosts":
         try options.finish()
         try RunnerDiscovery.cli(["_hosts", RunnerDiscovery.browse()])
-    case "locations", "pair", "remote", "forget":
+    case "test" where args.contains("--user") || args.contains("--result"):
+        return try TestRequest(Array(args.dropFirst())).execute()
+    case "test", "locations", "pair", "remote", "forget":
         try RunnerDiscovery.cli(args)
     case "vm":
         try launchVMCommand(Array(args.dropFirst()))
@@ -85,7 +90,18 @@ func main(_ args: [String]) throws -> Int32 {
         try options.finish()
         launchApp(previewOnly: true)
         return 0
-    case "app": launchApp(menuOnly: args.contains("--menu-bar")); return 0
+    case "app":
+        let flags = Array(args.dropFirst())
+        let login = flags.contains("--launch-at-login")
+        let disable = flags.contains("--no-launch-at-login")
+        guard !(login && disable), flags.allSatisfy({
+            ["--menu-bar", "--launch-at-login", "--no-launch-at-login"].contains($0)
+                || DisplayPolicy(rawValue: $0) != nil
+        }) else { throw Failure(usage) }
+        let display = try DisplayPolicy.parse(flags)
+        if login || disable { try HostPower.configureLogin(login) }
+        launchApp(menuOnly: flags.contains("--menu-bar"), displayOverride: display)
+        return 0
     case "demo":
         try options.finish()
         return try localRun([toolURL.path, "_offscreen"], demo: true)
@@ -95,7 +111,15 @@ func main(_ args: [String]) throws -> Int32 {
         return 0
     case "run":
         guard let split = args.firstIndex(of: "--"), split + 1 < args.count else { throw Failure(usage) }
-        let flags = Array(args[1..<split])
+        var flags = Array(args[1..<split])
+        if flags.first == "--engine" {
+            guard flags.count > 1 else { throw Failure(usage) }
+            if flags[1] == "tart" {
+                try launchVMCommand(["run"] + Array(args.dropFirst(3)))
+            }
+            guard flags[1] == "mac" else { throw Failure(usage) }
+            flags.removeFirst(2)
+        }
         let unrestricted = flags == ["--workspace-only"]
         var extra: [String] = []
         if !unrestricted {
@@ -144,8 +168,6 @@ func main(_ args: [String]) throws -> Int32 {
             return 0
         }
         return try verifyInput(Array(args.dropFirst()))
-    case "test":
-        return try TestRequest(Array(args.dropFirst())).execute()
     case "desktop":
         guard let split = args.firstIndex(of: "--"), split + 1 < args.count else { throw Failure(usage) }
         options = Options(Array(args[1..<split]))

@@ -8,6 +8,7 @@ import re
 import shutil
 import signal
 import stat
+import sys
 import subprocess as sp
 import tarfile
 import tempfile
@@ -154,10 +155,58 @@ def xcode_arguments(job, paths, device):
     return args
 
 
-def run_child(args, root, env, cancelled, limit=1800):
+def guest_image(ios):
+    import vm_setup
+    folder = vm_setup.default_image()
+    if ios:
+        folder = folder.with_name("iOS.nosync")
+    state = vm_setup.status(folder)
+    if not state["supported"] or not state["tart"] or not state["templateBytes"]:
+        raise ValueError(state["issue"] or f"Prepare Tart and {folder.name} before sharing.")
+    return folder
+
+
+def guest_command(job):
+    import vm_run
+    validate(job)
+    destination = "platform=macOS"
+    if job["ios"]:
+        if "," in job["ios"]:
+            raise ValueError("Use a single iOS device model.")
+        destination = "platform=iOS Simulator,name=" + job["ios"]
+        if job["os"]:
+            destination += ",OS=" + job["os"]
+    kind = "-project" if job["project"].endswith(".xcodeproj") else "-workspace"
+    args = ["/usr/bin/xcodebuild", "test", kind, job["project"], "-scheme", job["scheme"],
+            "-destination", destination, "-parallel-testing-enabled", "NO", "-jobs", "2",
+            "-derivedDataPath", vm_run.ROOT + "/DerivedData",
+            "-resultBundlePath", vm_run.ROOT + "/" + RESULT]
+    if job["plan"]:
+        args.extend(["-testPlan", job["plan"]])
+    return args
+
+
+def guest_worker(job):
+    # A separate process owns TART_HOME, the mount and guest for one job.
+    import threading
+    import vm_cli
+    import vm_run
+    import vm_setup
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    threading.Thread(target=vm_cli.watch, args=(0,), daemon=True).start()
+    command = guest_command(job)
+    image = guest_image(job["ios"])
+    vm_setup.configure_tart()
+    root = Path.cwd().parent
+    with vm_run.probe.vm_slot(True), (root / "snapshot.tar.gz").open("rb") as stream:
+        with vm_run.desktop(image) as name:
+            return vm_run.run_guest(name, stream, command, "", 1800, result_dir=root / "returned")
+
+
+def run_child(args, root, env, cancelled, limit=1800, *, tart=False):
     deadline = time.monotonic() + limit
     with tempfile.TemporaryFile(dir=root) as log:
-        child = sp.Popen(args, cwd=root / "project", env=env, stdin=sp.DEVNULL,
+        child = sp.Popen(args, cwd=root / "project", env=env, stdin=sp.PIPE if tart else sp.DEVNULL,
                          stdout=log, stderr=sp.STDOUT, start_new_session=True)
         try:
             while child.poll() is None:
@@ -169,8 +218,13 @@ def run_child(args, root, env, cancelled, limit=1800):
                     raise ValueError("Xcode output exceeded 8 MiB.")
                 time.sleep(0.15)
         finally:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(child.pid, signal.SIGKILL)
+            if tart:
+                # EOF also arrives if the host process disappears. Let the worker
+                # stop Tart, delete the clone and detach the base before returning.
+                child.stdin.close()
+            else:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
             child.wait()
         log.seek(0)
         output = log.read(MAX_LOG + 1)
@@ -187,7 +241,7 @@ def check_summary(path, env):
         raise ValueError("Xcode did not confirm any passing tests.")
 
 
-def run_job(job, source, output, parent, cancelled, devices, *, overrides=None, journal=None):
+def run_job(job, source, output, parent, cancelled, devices, *, overrides=None, journal=None, tart=False):
     validate(job)
     with locations.session(parent, overrides or {}, journal or parent / "pending-folders.json") as paths:
         root = paths.root
@@ -199,11 +253,22 @@ def run_job(job, source, output, parent, cancelled, devices, *, overrides=None, 
             raise ValueError("Project missing from snapshot.")
         if cancelled():
             raise InterruptedError("Run cancelled.")
-        env = environment(paths)
-        with devices.destination(job) as device:
-            if cancelled():
-                raise InterruptedError("Run cancelled.")
-            code, log = run_child(xcode_arguments(job, paths, device), root, env, cancelled)
+        if tart:
+            guest_image(job["ios"])
+            source.seek(0)
+            with (root / "snapshot.tar.gz").open("xb") as archive:
+                shutil.copyfileobj(source, archive)
+            env = installed_environment()
+            args = [sys.executable, "-IB", str(Path(__file__).with_name("network.py")),
+                    "_guest", json.dumps(job)]
+            code, log = run_child(args, root, env, cancelled, tart=True)
+            root = root / "returned"
+        else:
+            env = environment(paths)
+            with devices.destination(job) as device:
+                if cancelled():
+                    raise InterruptedError("Run cancelled.")
+                code, log = run_child(xcode_arguments(job, paths, device), root, env, cancelled)
         result = root / RESULT
         if result.exists():
             pack_result(root, output)
