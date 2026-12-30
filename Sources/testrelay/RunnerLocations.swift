@@ -45,6 +45,22 @@ struct RunnerLocations {
         ])
     ]
 
+    // Replace the unpredictable per-job name with <session> in the preview.
+    static func localPath(_ item: Entry, _ overrides: [String: String]) -> String {
+        let parent = overrides["sessions"] ?? "~/Library/Application Support/TestRelay/Network/Local/Sessions.noindex"
+        let root = parent + "/<session>"
+        if item.id == "sessions" { return root }
+        let suffix = item.fallback.components(separatedBy: " › ").dropFirst().joined(separator: "/")
+        if let custom = overrides[item.id] {
+            return custom + "/<session>/" + (suffix as NSString).lastPathComponent
+        }
+        if item.fallback.hasPrefix("DerivedData › ") {
+            let base = overrides["derived"].map { $0 + "/<session>" } ?? "Session"
+            return base + "/DerivedData/" + suffix
+        }
+        return "Session/" + suffix
+    }
+
     static func read(from file: URL = file) throws -> [String: String] {
         guard FileManager.default.fileExists(atPath: file.path) else { return [:] }
         return try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))

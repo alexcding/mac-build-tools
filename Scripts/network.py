@@ -157,8 +157,12 @@ def submit(peer, job, root, results, engine=None):
 
 def main(args):
     os.umask(0o077)
-    if args[:1] in (["_guest"], ["_local_guest"]) and len(args) == 2:
-        return jobs.guest_worker(json.loads(args[1]), local=args[0] == "_local_guest")
+    if args[:1] == ["_guest"] and len(args) == 2:
+        return jobs.guest_worker(json.loads(args[1]))
+    if args == ["locations", "--check"]:
+        import disposable
+        disposable.check()
+        return 0
     if args[:1] in (["_host"], ["_tart_host"]) and len(args) == 2:
         import runner_host
         runner_host.serve(args[1], tart=args[0] == "_tart_host")

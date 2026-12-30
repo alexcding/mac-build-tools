@@ -8,7 +8,7 @@ TestRelay • Disposable workspaces for macOS
   testrelay run --engine tart [--window] [--image FOLDER] -- COMMAND [ARG ...]
   testrelay run [--engine mac] [--copy-home RELATIVE_PATH ...] -- COMMAND [ARG ...]
   testrelay run --workspace-only -- COMMAND [ARG ...]
-  testrelay locations [--reset] [--sessions FOLDER] [--derived FOLDER] [--results FOLDER] ...
+  testrelay locations [--check | --reset] [--sessions FOLDER] [--derived FOLDER] [--results FOLDER] ...
   testrelay hosts
   testrelay pair NAME [--address IP]
   testrelay remote NAME --project PATH --scheme SCHEME [--plan PLAN] [--ios MODEL [--os VERSION]] [--results FOLDER]

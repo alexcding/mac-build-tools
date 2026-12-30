@@ -110,7 +110,7 @@ printf '%s\n' "$code" > "$root/exit"
 '''
 
 
-def transfer(name, stream, archive=ARCHIVE):
+def transfer(name, stream):
     # A large regular file supplied directly to tart exec can be read as one
     # oversized RPC. Bound each request and verify the complete stream.
     digest = hashlib.sha256()
@@ -118,8 +118,8 @@ def transfer(name, stream, archive=ARCHIVE):
     for piece in iter(lambda: stream.read(3 << 20), b""):
         digest.update(piece)
         sp.run([probe.TART, "exec", "-i", name, "/bin/sh", "-c",
-                'umask 077; cat >> "$1"', "mc-test", archive], input=piece, check=True, timeout=30)
-    checksum = sp.check_output([probe.TART, "exec", name, "/usr/bin/shasum", "-a", "256", archive],
+                'umask 077; cat >> "$1"', "mc-test", ARCHIVE], input=piece, check=True, timeout=30)
+    checksum = sp.check_output([probe.TART, "exec", name, "/usr/bin/shasum", "-a", "256", ARCHIVE],
                                text=True, timeout=120)
     if checksum.split()[:1] != [digest.hexdigest()]:
         raise ValueError("The test files changed in transit. Discarding the VM.")

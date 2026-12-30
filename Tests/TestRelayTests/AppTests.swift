@@ -4,7 +4,7 @@ import Testing
 
 @Test @MainActor func dashboardLayout() throws {
     let _ = NSApplication.shared
-    let view = NSHostingView(rootView: Dashboard())
+    let view = NSHostingView(rootView: Dashboard(destination: .mac))
     view.frame = CGRect(x: 0, y: 0, width: 850, height: 620)
     view.layoutSubtreeIfNeeded()
     #expect(!view.hasAmbiguousLayout)
@@ -55,12 +55,11 @@ import Testing
     }
 }
 
-@Test func mirrorPathsStayRelativeAndSeparate() throws {
+@Test func clonePathsStayRelative() throws {
     try Workspace.withTemporaryRoot { tmp in
         let home = tmp.root.resolvingSymlinksInPath()
         let base = home.appendingPathComponent("private/settings")
-        let local = MirrorPaths(engine: .mac, base: base, home: home)
-        let vm = MirrorPaths(engine: .tart, base: base, home: home)
+        let local = ClonePaths(base: base, home: home)
         let root = home.appendingPathComponent("Example files")
         let item = root.appendingPathComponent("one.txt")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -69,7 +68,6 @@ import Testing
         #expect(items == ["Example files/one.txt"])
         try local.save(items, replacing: [])
         #expect(try local.read() == items)
-        #expect(try vm.read().isEmpty)
         #expect(throws: Failure.self) { try local.adding([root], to: items) }
         #expect(throws: Failure.self) { try local.adding([home, base], to: []) }
         #expect(throws: Failure.self) { try local.adding([base.deletingLastPathComponent()], to: []) }
@@ -77,4 +75,18 @@ import Testing
         try local.save([], replacing: items)
         #expect(try Data(contentsOf: item) == Data("example".utf8))
     }
+}
+
+@Test func disposableLocationPreviewsFollowDerivedData() throws {
+    let entries = RunnerLocations.groups.flatMap(\.1)
+    let derived = try #require(entries.first { $0.id == "derived" })
+    let products = try #require(entries.first { $0.id == "products" })
+    let sessions = try #require(entries.first { $0.id == "sessions" })
+    #expect(RunnerLocations.localPath(derived, [:]) == "Session/DerivedData")
+    #expect(RunnerLocations.localPath(products, [:]) == "Session/DerivedData/Build/Products")
+    #expect(RunnerLocations.localPath(sessions, [:]).contains("/Local/Sessions.noindex/<session>"))
+    var overrides = ["derived": "/Volumes/Build"]
+    #expect(RunnerLocations.localPath(products, overrides) == "/Volumes/Build/<session>/DerivedData/Build/Products")
+    overrides["products"] = "/Volumes/Products"
+    #expect(RunnerLocations.localPath(products, overrides) == "/Volumes/Products/<session>/Products")
 }

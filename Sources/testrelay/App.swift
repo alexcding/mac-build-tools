@@ -182,7 +182,9 @@ struct Dashboard: View {
                              "Tests use this desktop and its installed Xcode.").font(.callout).foregroundStyle(.secondary)
                     }.fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button("Locations…") { locations = true }.disabled(copying)
+                    if !tart {
+                        Button("Edit Locations…") { locations = true }.disabled(copying)
+                    }
                 }
             }
             if tart {
@@ -194,7 +196,23 @@ struct Dashboard: View {
             if destination == .remote {
                 RunnerPanel(runner: runner, ready: ready)
             } else {
-                MirrorPanel(engine: destination, copying: $copying, ready: ready).id(destination)
+                if tart {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Label("Read-only template", systemImage: "lock")
+                            .font(.headline)
+                        Text("TestRelay sends the project to a fresh VM. Xcode builds and runs the tests there. The VM is deleted after the results return.")
+                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        if let status, status.ready {
+                            LabeledContent("macOS", value: "4 CPUs · 4 GiB RAM")
+                            if status.iosRuntimeBytes > 0 {
+                                LabeledContent("iOS Simulator", value: "4 CPUs · 8 GiB RAM")
+                            }
+                        }
+                        Spacer()
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    DisposablePanel(copying: $copying, editing: locations)
+                }
             }
         }
         .padding(.horizontal, 25).padding(.vertical, 18)
@@ -292,7 +310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.title = "TestRelay"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.setContentSize(NSSize(width: 700, height: 520))
+        window.setContentSize(NSSize(width: 740, height: 650))
         window.isReleasedWhenClosed = false
         window.center()
         self.window = window

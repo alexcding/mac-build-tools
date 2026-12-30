@@ -49,8 +49,9 @@ both Macs. The local build is ad hoc signed.
 
 Choose **Local Mac** or **Tart VM**. If the Tart template is missing, the
 app offers a download of about 70 GB. You can add files and folders from
-your home directory and click **Test Copy** to check a disposable copy.
-Each environment has its own list. See [Files to mirror](GUIDE.md#files-to-mirror).
+your home directory under **Local Mac** and use **Test Isolation** to
+verify the disposable folders and clones. See [Disposable Locations](GUIDE.md#disposable-locations).
+Tart discards the whole VM and receives no additional local folders.
 
 Keep using your usual terminal or automation tool. Ordinary shell commands
 run wherever you launch them. Only TestRelay submissions use the picker.
