@@ -64,10 +64,10 @@ def observe(run, pid, viewer):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", type=Path, nargs="?", default=Path("/Users/Shared/TestRelay.app"))
+    parser.add_argument("app", type=Path, nargs="?", default=Path("/Users/Shared/Mac Build Tools.app"))
     tool = parser.parse_args().app.resolve() / "Contents/MacOS/testrelay"
     if not tool.is_file():
-        parser.error("Pass the TestRelay.app path printed by Scripts/package.sh.")
+        parser.error("Pass the Mac Build Tools.app path printed by Scripts/package.sh.")
     run = build()
     with sp.Popen([tool, "display", "--background", "--virtual-display", "--check"], stdin=sp.PIPE,
                   stderr=sp.PIPE, env=dict(os.environ, TESTRELAY_TEST_OBSERVER="1")) as viewer:

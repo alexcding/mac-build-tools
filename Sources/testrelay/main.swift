@@ -2,29 +2,32 @@ import Darwin
 import Foundation
 
 let usage = """
-TestRelay • Disposable workspaces for macOS
+Mac Build Tools • Disposable workspaces for macOS
 
-  testrelay test [--host NAME] [--engine mac|tart] --project PATH --scheme SCHEME [--plan PLAN] [--ios MODEL [--os VERSION]] [--results FOLDER]
-  testrelay run --engine tart [--window] [--image FOLDER] -- COMMAND [ARG ...]
-  testrelay run [--engine mac] [--copy-home RELATIVE_PATH ...] -- COMMAND [ARG ...]
-  testrelay run --workspace-only -- COMMAND [ARG ...]
-  testrelay locations [--check | --reset] [--sessions FOLDER] [--derived FOLDER] [--results FOLDER] ...
-  testrelay hosts
-  testrelay pair NAME [--address IP]
-  testrelay remote NAME --project PATH --scheme SCHEME [--plan PLAN] [--ios MODEL [--os VERSION]] [--results FOLDER]
-  testrelay forget NAME
-  testrelay demo
-  testrelay doctor
-  testrelay vm status | install-tart | install-template
-  testrelay vm install-runtime [--platform iOS|tvOS|watchOS|visionOS] [--from EXPORT]
-  testrelay vm run [--image FOLDER] [--window] [--memory-gib N] [--products BUNDLE] -- COMMAND [ARG ...]
-  testrelay vm agent --root PROJECT_DIRECTORY [--image FOLDER] [--window]
-  testrelay display --background [--virtual-display [--check | --script FILE.json]]
-  testrelay display (--isolated | --simulator) [--base LOCAL_VM_FOLDER]
-  testrelay display [--unit-test | --extended | --check | --script FILE.json [--app PATH.app]]
-  testrelay app [--menu-bar] [--launch-at-login | --no-launch-at-login]
+  mbt xcodebuild [--from MAIN_PROJECT] [--map-paths] XCODEBUILD_ARGS...
+  mbt cache stats | clear
+  mbt cache prepare [--automatic | --from MAIN_PROJECT] WORKTREE.xcworkspace|WORKTREE.xcodeproj
+  mbt test [--host NAME] [--engine mac|tart] --project PATH --scheme SCHEME [--plan PLAN] [--ios MODEL [--os VERSION]] [--results FOLDER]
+  mbt run --engine tart [--window] [--image FOLDER] -- COMMAND [ARG ...]
+  mbt run [--engine mac] [--copy-home RELATIVE_PATH ...] -- COMMAND [ARG ...]
+  mbt run --workspace-only -- COMMAND [ARG ...]
+  mbt locations [--check | --reset] [--sessions FOLDER] [--derived FOLDER] [--results FOLDER] ...
+  mbt hosts
+  mbt pair NAME [--address IP]
+  mbt remote NAME --project PATH --scheme SCHEME [--plan PLAN] [--ios MODEL [--os VERSION]] [--results FOLDER]
+  mbt forget NAME
+  mbt demo
+  mbt doctor
+  mbt vm status | install-tart | install-template
+  mbt vm install-runtime [--platform iOS|tvOS|watchOS|visionOS] [--from EXPORT]
+  mbt vm run [--image FOLDER] [--window] [--memory-gib N] [--products BUNDLE] -- COMMAND [ARG ...]
+  mbt vm agent --root PROJECT_DIRECTORY [--image FOLDER] [--window]
+  mbt display --background [--virtual-display [--check | --script FILE.json]]
+  mbt display (--isolated | --simulator) [--base LOCAL_VM_FOLDER]
+  mbt display [--unit-test | --extended | --check | --script FILE.json [--app PATH.app]]
+  mbt app [--menu-bar] [--launch-at-login | --no-launch-at-login]
                 [--allow-sleep | --keep-mac-awake | --keep-awake | --dim-display]
-  testrelay mcp --root PROJECT_DIRECTORY
+  mbt mcp --root PROJECT_DIRECTORY
 
 Run from the project root. Use trusted projects only.
 run copies the project, local tools and user apps. Direct writes are filtered.
@@ -41,6 +44,8 @@ Only that mode supports background --check or --script. Both modes share your lo
 func main(_ args: [String]) throws -> Int32 {
     var options = Options(Array(args.dropFirst()))
     switch args.first {
+    case "cache": return try CacheCommand().manage(Array(args.dropFirst()))
+    case "xcodebuild": return try CacheCommand().build(Array(args.dropFirst()))
     case "hosts":
         try options.finish()
         try RunnerDiscovery.cli(["_hosts", RunnerDiscovery.browse()])

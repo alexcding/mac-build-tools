@@ -41,7 +41,7 @@ final class DesktopApp {
     private var app: AXUIElement { AXUIElementCreateApplication(process.processIdentifier) }
 
     init(display: CGDirectDisplayID, bundle: URL?, desktop: DesktopWorkspace) throws {
-        guard AXIsProcessTrusted() else { throw Failure("Allow Accessibility for TestRelay to control test windows.") }
+        guard AXIsProcessTrusted() else { throw Failure("Allow Accessibility for Mac Build Tools to control test windows.") }
         bounds = CGDisplayBounds(display)
         isProbe = bundle == nil
         let executable: URL

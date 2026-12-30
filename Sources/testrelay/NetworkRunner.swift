@@ -88,7 +88,7 @@ enum RunnerDiscovery {
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Scripts/network.py")
         if FileManager.default.isReadableFile(atPath: source.path) { return source }
         #endif
-        throw Failure("Use the packaged TestRelay.app to run network tests.")
+        throw Failure("Use the packaged Mac Build Tools.app to run network tests.")
     }
 
     static func cli(_ arguments: [String]) throws -> Never {
@@ -230,7 +230,7 @@ final class RunnerAdvertisement {
                 try service.start(host: host, port: update.port, pin: update.pin, interface: interface)
                 address = "\(host):\(update.port)"
                 assertion = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled],
-                                                                   reason: "Hosting TestRelay tests")
+                                                                   reason: "Hosting Mac Build Tools tests")
             } catch {
                 problem = String(describing: error)
                 stop()

@@ -70,7 +70,7 @@ final class IsolatedMac: NSObject, ObservableObject, @preconcurrency VZVirtualMa
             return try VZDiskImageStorageDeviceAttachment(diskImage: stack)
         }
         #endif
-        throw Failure("Compressed bases require macOS 27 and a TestRelay build with DiskImageKit.")
+        throw Failure("Compressed bases require macOS 27 and a Mac Build Tools build with DiskImageKit.")
     }
 
     static func configuration(for disk: GuestDisk) throws -> VZVirtualMachineConfiguration {
@@ -112,7 +112,7 @@ final class IsolatedMac: NSObject, ObservableObject, @preconcurrency VZVirtualMa
         guard let task = SecTaskCreateFromSelf(nil),
               SecTaskCopyValueForEntitlement(task, "com.apple.security.virtualization" as CFString, nil) as? Bool == true,
               VZVirtualMachine.isSupported else {
-            message = "Virtualization is unavailable. Use the signed TestRelay app on Apple silicon."
+            message = "Virtualization is unavailable. Use the signed Mac Build Tools app on Apple silicon."
             return
         }
         busy = true

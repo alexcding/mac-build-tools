@@ -82,11 +82,31 @@ import Testing
     let derived = try #require(entries.first { $0.id == "derived" })
     let products = try #require(entries.first { $0.id == "products" })
     let sessions = try #require(entries.first { $0.id == "sessions" })
-    #expect(RunnerLocations.localPath(derived, [:]) == "Session/DerivedData")
-    #expect(RunnerLocations.localPath(products, [:]) == "Session/DerivedData/Build/Products")
-    #expect(RunnerLocations.localPath(sessions, [:]).contains("/Local/Sessions.noindex/<session>"))
+    #expect(RunnerLocations.localPath(derived, [:]) == "Test run/DerivedData")
+    #expect(RunnerLocations.localPath(products, [:]) == "Test run/DerivedData/Build/Products")
+    #expect(RunnerLocations.localPath(sessions, [:]).contains("/Local/Sessions.noindex/<test-run-id>"))
     var overrides = ["derived": "/Volumes/Build"]
-    #expect(RunnerLocations.localPath(products, overrides) == "/Volumes/Build/<session>/DerivedData/Build/Products")
+    #expect(RunnerLocations.localPath(products, overrides) == "/Volumes/Build/<test-run-id>/DerivedData/Build/Products")
+    overrides["derived"] = RunnerLocations.removed
+    overrides["sessions"] = RunnerLocations.removed
+    #expect(RunnerLocations.localPath(products, overrides) == "Test run/DerivedData/Build/Products")
+    #expect(RunnerLocations.localPath(sessions, overrides) == RunnerLocations.localPath(sessions, [:]))
     overrides["products"] = "/Volumes/Products"
-    #expect(RunnerLocations.localPath(products, overrides) == "/Volumes/Products/<session>/Products")
+    #expect(RunnerLocations.localPath(products, overrides) == "/Volumes/Products/<test-run-id>/Products")
+}
+
+@Test @MainActor func updatesRequireTheSignedReleaseFeed() {
+    var info: [String: Any] = [
+        "SUFeedURL": "https://github.com/alexcding/mac-test-relay/releases/latest/download/appcast.xml",
+        "SUPublicEDKey": Data(repeating: 1, count: 32).base64EncodedString(),
+        "SURequireSignedFeed": true, "SUVerifyUpdateBeforeExtraction": true
+    ]
+    #expect(AppUpdater.configured(info))
+    for key in info.keys {
+        var missing = info
+        missing.removeValue(forKey: key)
+        #expect(!AppUpdater.configured(missing))
+    }
+    info["SUPublicEDKey"] = "bad"
+    #expect(!AppUpdater.configured(info))
 }

@@ -141,7 +141,7 @@ func verifyInput(_ args: [String]) throws -> Int32 {
     let packaged = repo.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/Probe")
     let files = FileManager.default
     if !files.changeCurrentDirectoryPath(packaged.path) && !files.changeCurrentDirectoryPath("Examples/Probe") {
-        throw Failure("Use the packaged application or run verify from the TestRelay checkout.")
+        throw Failure("Use the packaged application or run verify from the Mac Build Tools checkout.")
     }
     let code = try request.execute(handshakeTimeout: 4)
     guard code == 0 else { return code }

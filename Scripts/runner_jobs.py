@@ -128,6 +128,8 @@ def environment(paths):
                       ("CLANG_MODULE_CACHE_PATH", paths.modules), ("SWIFT_MODULECACHE_PATH", paths.modules),
                       ("CARGO_HOME", paths.cache / "cargo"), ("TESTRELAY_ARCHIVES", paths.archives),
                       ("TESTRELAY_EXPORTS", paths.exports)):
+        if path is None:
+            continue
         path.mkdir(parents=True, exist_ok=True)
         env[key] = str(path)
     env["TMPDIR"] += "/"

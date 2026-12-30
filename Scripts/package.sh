@@ -4,9 +4,14 @@ cd "$(dirname "$0")/.."
 swift build -c release
 bin=$(swift build -c release --show-bin-path)
 out=$(mktemp -d "$PWD/.build/package.XXXXXX")
-app="$out/TestRelay.app"
+app="$out/Mac Build Tools.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/AppIcon.iconset"
+sparkle="$PWD/.build/artifacts/sparkle/Sparkle"
+mkdir -p "$app/Contents/Frameworks"
+ditto "$sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+cp "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE"
 cp "$bin/testrelay" "$app/Contents/MacOS/testrelay"
+ln -s testrelay "$app/Contents/MacOS/mbt"
 swift Scripts/Icon.swift "$out/AppIcon.iconset"
 iconutil -c icns "$out/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 xcodebuild -project Examples/Probe/DesktopProbe.xcodeproj -scheme DesktopProbe -configuration Release \
@@ -24,17 +29,18 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>TestRelay</string>
-<key>CFBundleDisplayName</key><string>TestRelay</string>
+<key>CFBundleName</key><string>Mac Build Tools</string>
+<key>CFBundleDisplayName</key><string>Mac Build Tools</string>
 <key>CFBundleIdentifier</key><string>org.testrelay.desktop</string>
 <key>CFBundleExecutable</key><string>testrelay</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleShortVersionString</key><string>0.3.1</string>
 <key>CFBundleVersion</key><string>2</string>
+<key>SUPublicEDKey</key><string>s1sIo61wu5u5Nt5Uh4lZ+U9agpNBNxGNrj/bUyMYyAQ=</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
-<key>NSLocalNetworkUsageDescription</key><string>Advertise this Mac as a test runner and discover nearby TestRelay runners you can pair with.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Advertise this Mac as a test runner and discover nearby Mac Build Tools runners you can pair with.</string>
 <key>NSBonjourServices</key><array><string>_testrelay._tcp</string></array>
 <key>NSDocumentsFolderUsageDescription</key><string>Use Documents/TestRelay/VMs as the default folder for your virtual Macs.</string>
 <key>NSScreenCaptureUsageDescription</key><string>Show the new virtual display in its viewer, or share the test display when the worker opts in.</string>

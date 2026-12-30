@@ -41,7 +41,7 @@ struct CompressedVolume {
               let partitions = info["Partitions"] as? [[String: Any]],
               partitions.compactMap({ $0["content-hint"] as? String }) == [
                 "GUID_partition_scheme", "Apple_APFS", "Apple_APFS_Container", "Apple_APFS_Volume"
-              ] else { throw Failure("Choose a TestRelay compressed base with one APFS volume.") }
+              ] else { throw Failure("Choose a Mac Build Tools compressed base with one APFS volume.") }
 
         let result = try properties(["image", "attach", "--plist", "--readOnly", "--nobrowse",
                                      "--mountOptions", "nodev,nosuid,noexec", "--mountPoint", volume.path, archive.path])

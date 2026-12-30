@@ -66,7 +66,7 @@ final class Channel {
 
     func connectTo(_ uid: uid_t, path: String? = nil) throws {
         guard try address(path ?? endpoint(uid), { connect(fd, $0, $1) }) == 0 else {
-            throw Failure("Worker offline. Start TestRelay in the testing account and switch back without logging out.")
+            throw Failure("Worker offline. Start Mac Build Tools in the testing account and switch back without logging out.")
         }
         try authenticate(uid)
     }

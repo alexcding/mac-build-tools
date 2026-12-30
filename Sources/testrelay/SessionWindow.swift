@@ -70,7 +70,7 @@ final class SessionWindows: NSObject, NSWindowDelegate {
         window.contentView = NSHostingView(rootView: SessionWindowContent(job: job, monitor: monitor) { [weak window] in
             window?.toggleViewerFullScreen()
         })
-        window.title = "TestRelay • \(job.project)"
+        window.title = "Mac Build Tools • \(job.project)"
         window.isReleasedWhenClosed = false
         window.configureViewer()
         window.delegate = self

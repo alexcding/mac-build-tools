@@ -56,7 +56,7 @@ struct ActivityMenu: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "shippingbox.fill").foregroundStyle(.tint).font(.title3)
-                Text("TestRelay").font(.headline)
+                Text("Mac Build Tools").font(.headline)
                 Spacer()
                 if !jobs.isEmpty {
                     let running = jobs.filter { $0.suspended != true }.count
@@ -103,7 +103,7 @@ struct ActivityMenu: View {
             Divider()
             HStack {
                 Button(action: open) {
-                    Label(desktop?.background == true ? "Show Preview" : "Open TestRelay", systemImage: "macwindow")
+                    Label(desktop?.background == true ? "Show Preview" : "Open Mac Build Tools", systemImage: "macwindow")
                 }.buttonStyle(.plain)
                 Spacer()
                 Button("Isolated Mac") { dismiss(); launchIsolatedMac() }.buttonStyle(.plain)
@@ -211,9 +211,9 @@ final class MenuBar: NSObject, NSPopoverDelegate {
         super.init()
         monitor.desktop = desktop
         if let button = item.button {
-            button.image = NSImage(systemSymbolName: "shippingbox", accessibilityDescription: "TestRelay")
+            button.image = NSImage(systemSymbolName: "shippingbox", accessibilityDescription: "Mac Build Tools")
             button.image?.isTemplate = true
-            button.setAccessibilityLabel("TestRelay")
+            button.setAccessibilityLabel("Mac Build Tools")
             button.imagePosition = .imageLeading
             button.action = #selector(toggle)
             button.target = self
@@ -242,7 +242,7 @@ final class MenuBar: NSObject, NSPopoverDelegate {
     private func updateCount() {
         let count = monitor.jobs.count + runner.clients.filter { $0.state != "Ready" }.count
         item.button?.title = count == 0 ? "" : " \(count)"
-        let title = runner.active ? "TestRelay · Test sharing on" : "TestRelay"
+        let title = runner.active ? "Mac Build Tools · Test sharing on" : "Mac Build Tools"
         item.button?.toolTip = count == 0 ? title : "\(title) · \(count) running"
     }
 

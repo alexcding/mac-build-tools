@@ -65,7 +65,7 @@ def hosts(records):
     for alias, peer in known.values():
         print(f"{alias}\t{peer['host']}:{peer['port']}\tsaved")
     if not records and not known:
-        print("No runners found. Start sharing in TestRelay → Remote Access.")
+        print("No runners found. Start sharing in Mac Build Tools → Test Runner → Remote Access.")
 
 
 def selected_engine(base):
@@ -74,7 +74,7 @@ def selected_engine(base):
     except FileNotFoundError:
         return "mac"
     if value not in ("mac", "tart"):
-        raise ValueError("Select Local Mac or Tart VM in TestRelay.")
+        raise ValueError("Select Local Mac or Tart VM in Mac Build Tools.")
     return value
 
 
@@ -168,12 +168,12 @@ def main(args):
     if args[:1] == ["_hosts"] and len(args) == 2:
         hosts(json.loads(args[1]))
         return 0
-    parser = argparse.ArgumentParser(prog="testrelay")
+    parser = argparse.ArgumentParser(prog="mbt")
     commands = parser.add_subparsers(dest="action", required=True)
     folders = commands.add_parser("locations", help="View or change this Mac’s runner folders.")
     folders.add_argument("--reset", action="store_true", help="Restore all defaults before applying changes.")
     for key in locations.KEYS:
-        folders.add_argument("--" + key, metavar="PATH", help="Existing path, or default to reset.")
+        folders.add_argument("--" + key, metavar="PATH", help="Existing path, default to reset, or removed to remove from the list.")
     match = commands.add_parser("pair", help="Paste a private invitation from the runner.")
     match.add_argument("alias")
     match.add_argument("--address", help="Override the Bonjour name with the host's IPv4 address.")
@@ -210,7 +210,7 @@ def main(args):
         print("Forgot the local pairing. Revoke the client on the runner to remove access.")
     else:
         if not file.exists():
-            raise ValueError("Unknown runner. Use testrelay hosts, then testrelay pair NAME.")
+            raise ValueError("Unknown runner. Use mbt hosts, then mbt pair NAME.")
         return submit(wire.load(file), job, Path.cwd(), results, options.engine)
     return 0
 
@@ -221,5 +221,5 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         sys.exit(130)
     except (OSError, KeyError, RuntimeError, ValueError, EOFError, sp.SubprocessError, tarfile.TarError) as error:
-        print(f"TestRelay runner failed. {error}", file=sys.stderr)
+        print(f"Mac Build Tools runner failed. {error}", file=sys.stderr)
         sys.exit(1)

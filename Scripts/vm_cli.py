@@ -75,7 +75,7 @@ def install(args):
 
 
 def main(argv):
-    parser = argparse.ArgumentParser(prog="testrelay vm", description=__doc__)
+    parser = argparse.ArgumentParser(prog="mbt vm", description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     status = commands.add_parser("status", help="Check installed tools and template without starting a VM.")
     status.add_argument("--require-ready", action="store_true", help="Exit with an error when setup is incomplete.")

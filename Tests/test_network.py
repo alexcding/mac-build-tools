@@ -359,6 +359,33 @@ class LocationTests(unittest.TestCase):
             self.assertEqual(jobs.locations.read(config), {})
         self.assertEqual(list(self.folder.iterdir()), [self.keep])
 
+    def test_removed_locations_keep_required_paths_private_and_skip_optional_folders(self):
+        base = self.root / "private"
+        with patch.object(wire, "BASE", base), contextlib.redirect_stdout(io.StringIO()):
+            network.main(["locations", "--derived", str(self.folder)])
+            network.main(["locations", "--derived", "removed", "--sessions", "removed",
+                          "--home", "removed", "--temp", "removed", "--results", "removed",
+                          "--archives", "removed", "--exports", "removed", "--xcode", "removed"])
+            settings = jobs.locations.host_settings(base / "Local")
+            self.assertEqual(settings, {"archives": None, "exports": None})
+            self.assertEqual(jobs.locations.result_parent(base, None), Path.home() / "Library/Developer/TestRelay/Results")
+            with jobs.locations.session(self.root, settings, self.journal) as layout:
+                env = jobs.environment(layout)
+                for key in ("HOME", "TMPDIR"):
+                    self.assertTrue(Path(env[key]).is_relative_to(layout.root))
+                self.assertTrue(layout.derived.is_relative_to(layout.root))
+                for key in ("TESTRELAY_ARCHIVES", "TESTRELAY_EXPORTS"):
+                    self.assertNotIn(key, env)
+                    self.assertNotIn(key, layout.settings())
+                self.assertFalse((layout.root / "Archives").exists())
+                self.assertFalse((layout.root / "Exports").exists())
+            self.assertFalse(layout.root.exists())
+            self.assertTrue(self.keep.exists())
+            network.main(["locations", "--archives", "default", "--exports", "default"])
+            self.assertEqual(jobs.locations.host_settings(base / "Local"), {})
+            network.main(["locations", "--reset"])
+            self.assertEqual(jobs.locations.read(base), {})
+
     def test_no_remote_path_overrides(self):
         for key in jobs.locations.KEYS:
             with self.assertRaises(ValueError):

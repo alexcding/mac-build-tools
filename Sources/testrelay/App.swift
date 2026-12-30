@@ -133,8 +133,9 @@ enum RelayDestination: String, CaseIterable {
 struct Dashboard: View {
     @ObservedObject var runner = NetworkRunner()
     @ObservedObject var power = HostPower()
+    @ObservedObject var cache = BuildCacheMonitor()
+    @AppStorage("showBuildCache") private var showCache = true
     @State private var settings = false
-    @State private var locations = false
     @State private var confirmSharing = false
     @State private var clients = false
     @StateObject private var installer = Console()
@@ -147,11 +148,54 @@ struct Dashboard: View {
     private var ready: Bool { !tart || (status?.ready == true && !installer.running) }
     private var locked: Bool { runner.active || installer.running || copying }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+    private func section(_ title: String, symbol: String, cache: Bool) -> some View {
+        let selected = showCache == cache
+        return Button { showCache = cache } label: {
             HStack(spacing: 10) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36)
-                Text("TestRelay").font(.system(size: 19, weight: .bold))
+                Image(systemName: symbol).frame(width: 18)
+                Text(title).fontWeight(selected ? .semibold : .regular)
+                Spacer()
+            }
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .padding(.horizontal, 12).frame(height: 35)
+            .background(selected ? Color.accentColor : .clear, in: .rect(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(copying || installer.running)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 32, height: 32)
+                Text("Mac Build Tools").font(.headline)
+            }.padding(.horizontal, 5).padding(.bottom, 19)
+            section("Build Cache", symbol: "shippingbox", cache: true)
+            section("Test Runner", symbol: "play.rectangle", cache: false)
+            Spacer()
+            if runner.active {
+                Label("Sharing " + destination.label, systemImage: "network")
+                    .foregroundStyle(.green).font(.callout).padding(8)
+            }
+            Divider()
+            Button { settings.toggle() } label: {
+                Label("Settings", systemImage: "gearshape").frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10).contentShape(Rectangle())
+            }.buttonStyle(.plain).help("Startup and display")
+                .popover(isPresented: $settings, arrowEdge: .trailing) { HostSettings(power: power) }
+        }.padding(12).frame(width: 192).background(.regularMaterial)
+    }
+
+    private var testRunner: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Test Runner").font(.title.bold())
+            HStack {
+                Picker("Run tests on", selection: Binding(get: { destination }, set: select)) {
+                    ForEach(RelayDestination.allCases, id: \.self) { item in
+                        Text(item.label).tag(item)
+                    }
+                }.pickerStyle(.segmented).frame(width: 320).disabled(locked)
+                .help("Local Mac runs macOS tests. Use Tart VM for iOS tests.")
                 Spacer()
                 Toggle("Remote Access", isOn: Binding(get: { runner.active }, set: { enabled in
                     if enabled { confirmSharing = true } else { runner.stop() }
@@ -159,20 +203,7 @@ struct Dashboard: View {
                 .toggleStyle(.switch)
                 .disabled(runner.stopping || (!runner.active && (!ready || copying)))
                 .help("Let paired Macs send tests to the selected environment")
-                Divider().frame(height: 18).padding(.horizontal, 4)
-                Button { settings.toggle() } label: {
-                    Image(systemName: "gearshape").font(.title3).frame(width: 28, height: 28)
-                }.buttonStyle(.plain).help("Startup and display")
-                    .accessibilityLabel("Startup and display")
-                    .popover(isPresented: $settings) { HostSettings(power: power) }
             }
-            HStack(spacing: 4) {
-                ForEach(RelayDestination.allCases, id: \.self) { item in
-                    environmentTab(item)
-                }
-            }
-            .padding(4).background(.quaternary.opacity(0.65), in: .rect(cornerRadius: 16))
-            .disabled(locked)
             if !problem.isEmpty || !runner.problem.isEmpty {
                 Text(problem.isEmpty ? runner.problem : problem).foregroundStyle(.red).textSelection(.enabled)
             }
@@ -186,14 +217,6 @@ struct Dashboard: View {
                     Button("Paired Macs…") { clients = true }.disabled(runner.address.isEmpty || runner.stopping)
                 }.font(.callout)
             }
-            if !tart {
-                HStack {
-                    Label(Host.current().localizedName ?? "This Mac", systemImage: "desktopcomputer")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Edit Locations…") { locations = true }.disabled(copying)
-                }
-            }
             if tart {
                 TartSetup(status: $status, installer: installer, locked: locked)
             } else if power.locked == true {
@@ -204,7 +227,7 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Label("Read-only template", systemImage: "lock")
                         .font(.headline)
-                    Text("TestRelay sends the project to a fresh VM. Xcode builds and runs the tests there. The VM is deleted after the results return.")
+                    Text("Mac Build Tools sends the project to a fresh VM. Xcode builds and runs the tests there. The VM is deleted after the results return.")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if let status, status.ready {
                         LabeledContent("macOS", value: "4 CPUs · 4 GiB RAM")
@@ -215,11 +238,23 @@ struct Dashboard: View {
                     Spacer()
                 }.frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                DisposablePanel(copying: $copying, editing: locations)
+                DisposablePanel(copying: $copying, sharing: runner.active)
             }
         }
-        .padding(.horizontal, 25).padding(.vertical, 18)
-        .frame(minWidth: 640, minHeight: 470)
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
+            Group {
+                if showCache { BuildCachePanel(cache: cache) }
+                else { testRunner }
+            }
+            .padding(.horizontal, 24).padding(.vertical, 18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(minWidth: 836, minHeight: 590)
         .background(Color(nsColor: .windowBackgroundColor))
         .alert(tart ? "Share disposable Tart VMs?" : "Share this Mac’s desktop?", isPresented: $confirmSharing) {
             Button("Cancel", role: .cancel) {}
@@ -228,33 +263,9 @@ struct Dashboard: View {
             Text(tart ? "Paired Macs can submit tests to offline VMs here. Each VM is deleted after testing. Closing the window keeps sharing on." : "All paired Macs can run code as you, access your files and use this desktop. Only share with trusted Macs. Closing the window keeps sharing on.")
         }
         .sheet(isPresented: $clients) { RunnerPanel(runner: runner, environment: destination) }
-        .sheet(isPresented: $locations) { RunnerLocationsEditor() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             installer.cancel()
         }
-    }
-
-    private func environmentTab(_ item: RelayDestination) -> some View {
-        let selected = destination == item
-        let local = item == .mac
-        return Button { select(item) } label: {
-            HStack(spacing: 12) {
-                Image(systemName: local ? "desktopcomputer" : "square.3.layers.3d")
-                    .font(.system(size: 22, weight: .medium))
-                    .foregroundStyle(selected ? Color.accentColor : .secondary)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(item.label).font(.system(size: 14, weight: .semibold))
-                    Text(local ? "macOS on this desktop" : "macOS and iOS in a disposable VM")
-                        .foregroundStyle(.secondary).font(.callout)
-                }
-                Spacer(minLength: 0)
-                if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor) }
-            }
-            .padding(.horizontal, 15).frame(maxWidth: .infinity, minHeight: 64)
-            .background(selected ? Color(nsColor: .controlBackgroundColor) : .clear, in: .rect(cornerRadius: 12))
-            .shadow(color: .black.opacity(selected ? 0.05 : 0), radius: 2, y: 1)
-            .contentShape(.rect)
-        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func select(_ choice: RelayDestination) {
@@ -271,8 +282,10 @@ struct Dashboard: View {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var window: NSWindow?
     private var menuBar: MenuBar?
+    let updater = AppUpdater()
     private let runner = NetworkRunner()
     private let power = HostPower()
+    private let cache = BuildCacheMonitor()
     var displayOverride: DisplayPolicy?
     var menuOnly = false
     var previewOnly = false
@@ -319,7 +332,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             desktop.open(extended: extended)
             return
         }
-        if !previewOnly { power.start(override: displayOverride) }
+        if !previewOnly {
+            power.start(override: displayOverride)
+            updater.busy = { [weak self] in
+                guard let self else { return true }
+                return self.runner.clients.contains { $0.state != "Ready" } || self.cache.checking
+                    || Activity.current().contains { $0.suspended != true }
+            }
+            updater.start()
+        }
+        cache.start()
         menuBar = MenuBar(desktop: desktop, runner: runner) { [weak self] in self?.showDashboard() }
         if previewOnly {
             desktop.open(extended: extended, unitPreview: unitPreview)
@@ -338,12 +360,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func makeDashboard() -> NSWindow {
-        let view = Dashboard(runner: runner, power: power)
+        let view = Dashboard(runner: runner, power: power, cache: cache)
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
-        window.title = "TestRelay"
+        window.title = "Mac Build Tools"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.setContentSize(NSSize(width: 740, height: 650))
+        window.setContentSize(NSSize(width: 940, height: 700))
         window.isReleasedWhenClosed = false
         window.center()
         self.window = window
@@ -390,9 +412,13 @@ func launchApp(menuOnly: Bool = false, displayOverride: DisplayPolicy? = nil, pr
     app.delegate = delegate
     app.setActivationPolicy(menuOnly || checkDisplay || unitPreview || isolated || background ? .accessory : .regular)
     let menu = NSMenu()
-    let main = menu.addItem(withTitle: "TestRelay", action: nil, keyEquivalent: "")
+    let main = menu.addItem(withTitle: "Mac Build Tools", action: nil, keyEquivalent: "")
     let submenu = NSMenu()
-    submenu.addItem(withTitle: "Quit TestRelay", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    if !previewOnly && !background && !checkDisplay && !isolated {
+        delegate.updater.install(in: submenu)
+        submenu.addItem(.separator())
+    }
+    submenu.addItem(withTitle: "Quit Mac Build Tools", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     main.submenu = submenu
     let editing = menu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "")
     let edit = NSMenu(title: "Edit")

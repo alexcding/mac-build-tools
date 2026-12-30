@@ -14,10 +14,16 @@ KEYS = ("sessions", "derived", "products", "intermediates", "modules", "compilat
         "results", "xcode")
 
 
+# Paths must be absolute. This marker distinguishes a removed row from a
+# visible default in the single settings file shared with the Mac app.
+REMOVED = "removed"
+OPTIONAL = {"archives", "exports"}
+
+
 def read(base):
     values = wire.load(base / "locations.json")
     if not isinstance(values, dict) or set(values) - set(KEYS):
-        raise ValueError("Invalid runner locations. Review Locations in TestRelay.")
+        raise ValueError("Invalid runner locations. Review Disposable Locations in Mac Build Tools.")
     return values
 
 
@@ -39,6 +45,8 @@ def configure(base, options):
     for key, value in changes.items():
         if value == "default":
             values.pop(key, None)
+        elif value == REMOVED:
+            values[key] = REMOVED
         else:
             values[key] = str(directory(key, str(Path(value).expanduser().absolute())))
     if changes or options.reset:
@@ -57,6 +65,8 @@ def configure(base, options):
     }
     for key in KEYS:
         setting = values[key] if key in values else f"default ({defaults[key]})"
+        if setting == REMOVED:
+            setting = "disabled" if key in OPTIONAL else f"managed ({defaults[key]})"
         print(f"{key}\t{setting}")
 
 
@@ -64,14 +74,20 @@ def result_parent(base, explicit):
     if explicit is not None:
         return explicit.expanduser()
     value = read(base).get("results")
-    if value is not None:
+    if value is not None and value != REMOVED:
         return directory("results", value)
     return Path.home() / "Library/Developer/TestRelay/Results"
 
 
 def host_settings(folder):
     values = read(folder.parent)
-    return {key: directory(key, value) for key, value in values.items() if key != "results"}
+    settings = {key: directory(key, value) for key, value in values.items()
+                if key != "results" and value != REMOVED}
+    # Never let a removed home, cache or build setting inherit a real user directory.
+    for key in OPTIONAL:
+        if values.get(key) == REMOVED:
+            settings[key] = None
+    return settings
 
 
 def cleanup(journal):
@@ -126,7 +142,9 @@ def session(parent, overrides, journal):
         root = allocate(parent.resolve(strict=True))
         paths = {}
         for key, folder in overrides.items():
-            if key not in ("sessions", "xcode", "results"):
+            if key in OPTIONAL and folder is None:
+                paths[key] = None
+            elif key not in ("sessions", "xcode", "results"):
                 if directory(key, str(folder)) != folder:
                     raise ValueError(f"Runner folder changed for {key}.")
                 paths[key] = allocate(folder)
@@ -152,11 +170,11 @@ class Layout:
         self.home = folders.get("home", root) / "home"
         self.temp = folders.get("temp", root) / "tmp"
         self.staging = folders.get("staging", root) / "Install"
-        self.archives = folders.get("archives", root) / "Archives"
-        self.exports = folders.get("exports", root) / "Exports"
+        self.archives = None if folders.get("archives", root) is None else folders.get("archives", root) / "Archives"
+        self.exports = None if folders.get("exports", root) is None else folders.get("exports", root) / "Exports"
 
     def settings(self):
-        return {
+        settings = {
             "SYMROOT": self.products,
             "OBJROOT": self.intermediates,
             "DSTROOT": self.staging,
@@ -172,3 +190,4 @@ class Layout:
             "TESTRELAY_ARCHIVES": self.archives,
             "TESTRELAY_EXPORTS": self.exports,
         }
+        return {key: value for key, value in settings.items() if value is not None}

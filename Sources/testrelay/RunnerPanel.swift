@@ -57,11 +57,11 @@ struct RunnerPanel: View {
                         Text("Connect another Mac").font(.headline)
                         Text("Copy a new invitation. Run these commands on the sending Mac and paste the invitation when prompted. Pair once per Mac.")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Text("export PATH=\"/Applications/TestRelay.app/Contents/MacOS:$PATH\"\ntestrelay hosts\ntestrelay pair mini").font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                        Text("export PATH=\"/Applications/Mac Build Tools.app/Contents/MacOS:$PATH\"\nmbt hosts\nmbt pair mini").font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                         Button("Copy commands") {
                             let board = NSPasteboard.general
                             board.clearContents()
-                            board.setString("export PATH=\"/Applications/TestRelay.app/Contents/MacOS:$PATH\"\ntestrelay hosts\ntestrelay pair mini", forType: .string)
+                            board.setString("export PATH=\"/Applications/Mac Build Tools.app/Contents/MacOS:$PATH\"\nmbt hosts\nmbt pair mini", forType: .string)
                         }.disabled(!runner.invitation.isEmpty)
                     }.padding(.top, 5)
                 }.padding(.trailing, 6)

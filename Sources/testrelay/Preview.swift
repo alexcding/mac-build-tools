@@ -50,7 +50,7 @@ final class PreviewServer {
                 guard enabled else { throw Failure("Enable desktop previews in the worker account.") }
                 guard !active.isCancelled, backgroundLogin() else { return }
                 guard CGPreflightScreenCaptureAccess() else {
-                    throw Failure("Allow Screen Recording for TestRelay in the worker account.")
+                    throw Failure("Allow Screen Recording for Mac Build Tools in the worker account.")
                 }
                 let jpeg = try await Self.capture()
                 guard !active.isCancelled, backgroundLogin(), !peer.disconnected else { return }

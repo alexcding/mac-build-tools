@@ -1,9 +1,9 @@
 #!/bin/bash
-# Package an existing TestRelay.app into a new distribution directory.
+# Package an existing Mac Build Tools.app into a new distribution directory.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $# == 3 && ( $1 == --local || $1 == --sign ) ]] || {
-  echo "Usage: Scripts/release.sh --local|--sign /path/to/TestRelay.app /new/output" >&2
+  echo "Usage: Scripts/release.sh --local|--sign '/path/to/Mac Build Tools.app' /new/output" >&2
   exit 2
 }
 mode=$1
@@ -13,6 +13,13 @@ version=$(plutil -extract CFBundleShortVersionString raw "$source_app/Contents/I
 [[ $(plutil -extract CFBundleIdentifier raw "$source_app/Contents/Info.plist") == org.testrelay.desktop ]]
 [[ $(lipo -archs "$source_app/Contents/MacOS/testrelay") == arm64 ]]
 if [[ $mode == --sign ]]; then
+  # The same dedicated Keychain entry signs the ZIP and the feed.
+  unset SPARKLE_KEY_FILE
+  public_key=$(.build/artifacts/sparkle/Sparkle/bin/generate_keys --account org.testrelay.desktop -p)
+  if [[ "$public_key" != "$(plutil -extract SUPublicEDKey raw "$source_app/Contents/Info.plist")" ]]; then
+    echo "Sparkle Keychain account org.testrelay.desktop does not match the packaged public key." >&2
+    exit 1
+  fi
   [[ ${SIGNING_IDENTITY:?} == "Developer ID Application: "* ]]
   if [[ -n ${NOTARY_PROFILE:-} ]]; then
     auth=(--keychain-profile "$NOTARY_PROFILE")
@@ -25,7 +32,7 @@ out=$(cd "$3" && pwd)
 tmp=$(mktemp -d "$out/.package.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/image"
-app="$tmp/image/TestRelay.app"
+app="$tmp/image/Mac Build Tools.app"
 ditto "$source_app" "$app"
 cp LICENSE "$app/Contents/Resources/"
 # SwiftPM keeps local build paths in its debug symbols. Strip only the staged copy.
@@ -33,12 +40,17 @@ for binary in Contents/MacOS/testrelay Contents/Helpers/DesktopProbe.app/Content
   codesign --remove-signature "$app/$binary"
   strip -S -x "$app/$binary"
 done
-name=TestRelay-$version
+name=MacBuildTools-$version
 zip="$out/$name.zip"
 dmg="$out/$name.dmg"
 sign=(-s -)
 kind=local-ad-hoc
 if [[ $mode == --sign ]]; then
+  info="$app/Contents/Info.plist"
+  plutil -insert SUFeedURL -string https://github.com/alexcding/mac-test-relay/releases/latest/download/appcast.xml "$info"
+  for setting in SUEnableAutomaticChecks SUVerifyUpdateBeforeExtraction SURequireSignedFeed; do
+    plutil -insert "$setting" -bool YES "$info"
+  done
   kind=developer-id-notarized
   sign=(-s "$SIGNING_IDENTITY" --timestamp --options runtime)
 fi
@@ -49,6 +61,13 @@ notarize() {
   xcrun stapler staple "$2"
   xcrun stapler validate "$2"
 }
+if [[ $mode == --sign ]]; then
+  framework="$app/Contents/Frameworks/Sparkle.framework"
+  for helper in XPCServices/Downloader.xpc XPCServices/Installer.xpc Autoupdate Updater.app; do
+    codesign -f "${sign[@]}" "$framework/Versions/B/$helper"
+  done
+  codesign -f "${sign[@]}" "$framework"
+fi
 for bundle in Helpers/DesktopProbe.app PlugIns/ProbeFormTests.xctest; do
   codesign -f "${sign[@]}" "$app/Contents/$bundle"
 done
@@ -61,7 +80,7 @@ if [[ $mode == --sign ]]; then
 fi
 ditto -c -k --keepParent "$app" "$zip"
 ln -s /Applications "$tmp/image/Applications"
-hdiutil create -quiet -volname TestRelay -srcfolder "$tmp/image" -format UDZO -fs HFS+ "$dmg"
+hdiutil create -quiet -volname "Mac Build Tools" -srcfolder "$tmp/image" -format UDZO -fs HFS+ "$dmg"
 if [[ $mode == --sign ]]; then
   codesign -s "$SIGNING_IDENTITY" --timestamp "$dmg"
   notarize "$dmg" "$dmg"
@@ -69,16 +88,22 @@ if [[ $mode == --sign ]]; then
 fi
 hdiutil verify -quiet "$dmg"
 ditto -x -k "$zip" "$tmp/check"
-codesign --verify --deep --strict "$tmp/check/TestRelay.app"
-cli="$tmp/check/TestRelay.app/Contents/MacOS/testrelay"
+codesign --verify --deep --strict "$tmp/check/Mac Build Tools.app"
+cli="$tmp/check/Mac Build Tools.app/Contents/MacOS/testrelay"
 "$cli" --help > /dev/null
+"$tmp/check/Mac Build Tools.app/Contents/MacOS/mbt" --help > /dev/null
 "$cli" locations --help > /dev/null
-if LC_ALL=C grep -aFrq "$HOME/" "$tmp/check/TestRelay.app"; then
+if LC_ALL=C grep -aFrq "$HOME/" "$tmp/check/Mac Build Tools.app"; then
   echo "Home directory path found in release bundle" >&2
   exit 1
 fi
+assets=("$name.dmg" "$name.zip")
+if [[ $mode == --sign ]]; then
+  Scripts/appcast.sh "$out" "$version" "$(plutil -extract CFBundleVersion raw "$info")" "$(plutil -extract LSMinimumSystemVersion raw "$info")"
+  assets+=(appcast.xml)
+fi
 cd "$out"
-shasum -a 256 "$name.dmg" "$name.zip" > SHA256SUMS
+shasum -a 256 "${assets[@]}" > SHA256SUMS
 /usr/bin/python3 -I - "$version" "$kind" <<'PY'
 import json, sys
 from pathlib import Path

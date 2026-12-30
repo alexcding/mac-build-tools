@@ -1,4 +1,4 @@
-# TestRelay
+# Mac Build Tools
 
 Run trusted commands on your Mac in disposable APFS copies. Keep your login,
 developer tools, Xcode installation and global apps. The dashboard, menu bar,
@@ -13,16 +13,32 @@ The default desktop runs inside one window. Its tools use native controls,
 and a cooperating AppKit process can publish its view there. The optional
 extended display supports targeted background actions in separate apps.
 For real XCUITest on a separate desktop, use
-[`testrelay vm run`](#run-a-test-command-in-a-disposable-mac). This
+[`mbt vm run`](#run-a-test-command-in-a-disposable-mac). This
 optional mode works from the CLI.
+
+## Build Cache
+
+Choose **Build Cache** in the sidebar for Swift package snapshots, compiler
+settings and storage usage. See [Build Cache](README.md#build-cache) for direct
+Xcode setup and CI commands. Choose **Test Runner** for the environments below.
 
 ## Disposable Locations
 
 Choose **Local Mac** to see the folders a local test run uses. **Created
 fresh** means each run starts with an empty location, including Derived Data,
-package caches and build products. **Session** stands for the unique folder
-created under the session parent. Choose **Edit Locations** to change parents.
-Xcode and returned test results are kept.
+package caches and build products. **Test run** stands for the private folder
+created for that run. Xcode and returned test results are kept.
+
+Search by name or path. **Edit** picks a new parent or replaces a cloned file. The minus button
+removes the entry from the list. Changes save immediately. **Undo** reverses
+the most recent change. **Restore** brings back individual defaults or resets
+all built-in paths without changing the list of added files.
+
+Removing Archives or Exports disables its folder and build variable.
+Required test folders return to private defaults even when removed from the
+list. Xcode and results use their normal defaults. The CLI accepts the same
+choices, for example `mbt locations --archives removed` and
+`mbt locations --archives default`.
 
 Use **Add Location** or drop files and folders from your home directory to
 start each test with a writable APFS clone. For example, selecting
@@ -30,20 +46,20 @@ start each test with a writable APFS clone. For example, selecting
 that copy are discarded. Removing a location from the list leaves the
 original untouched. Absolute paths to the original still reach it.
 
-**Test Isolation** or `testrelay locations --check` verifies that the runner
+**Test Isolation** or `mbt locations --check` verifies that the runner
 can write to all temporary build locations, clone the selected items and
 clean up. It does not launch Xcode or a simulator.
 
-Additional locations apply only to local `testrelay test` runs using the
+Additional locations apply only to local `mbt test` runs using the
 Mac engine. Remote jobs and Tart VMs never receive these extra files.
 Choose files that test code may read. Links, special files, overlapping
-entries and TestRelay's private network settings are rejected.
+entries and Mac Build Tools's private network settings are rejected.
 
 ## Network test runner
 
 Use a spare Mac as a [native Xcode test runner](NETWORK-RUNNER.md).
 Choose an environment, enable **Remote Access** and confirm **Start sharing**. Use
-`testrelay hosts`, `testrelay pair mini` and `testrelay test --host mini`
+`mbt hosts`, `mbt pair mini` and `mbt test --host mini`
 on the sender. Local Mac supports macOS tests only. iOS tests require a
 disposable Tart VM with a prepared iOS template.
 
@@ -60,13 +76,13 @@ head -1 README.md
 "$tool" demo
 ```
 
-The original README still starts with `# TestRelay`. The demo runs three
+The original README still starts with `# Mac Build Tools`. The demo runs three
 text and button checks. To watch, select the running job from the menu bar. No Screen Recording or
 Accessibility approval is needed for the demo.
 
 `Scripts/package.sh` uses Xcode to bundle DesktopProbe.app inside an ad hoc
-signed TestRelay.app and prints its location. The executable in `Contents/MacOS` doubles as the CLI. Use
-`testrelay app --menu-bar` to start just the menu. Closing the dashboard
+signed Mac Build Tools.app and prints its location. The executable in `Contents/MacOS` doubles as the CLI. Use
+`mbt app --menu-bar` to start just the menu. Closing the dashboard
 keeps active work running. **Stop** asks the command to end and removes the
 workspace when it exits.
 
@@ -82,7 +98,7 @@ virtual desktop ends its disposable session.
 The list and window show two readings for local sessions. Hover over a reading
 for details.
 
-- **Memory** combines the physical footprints of TestRelay and the direct
+- **Memory** combines the physical footprints of Mac Build Tools and the direct
   child process every two seconds. Other helpers and system services are excluded.
 - **Storage** counts regular file data private to the temporary workspace on
   APFS every five seconds. Shared clone blocks are excluded. The tooltip also
@@ -100,7 +116,7 @@ for details.
 
 Select a project folder in **Command**, or run the CLI from that folder.
 The app inherits its launch environment. A Finder launch can have a different
-PATH from Terminal. Common Homebrew and user tool paths are added. TestRelay
+PATH from Terminal. Common Homebrew and user tool paths are added. Mac Build Tools
 does not run your login scripts. The child receives `TESTRELAY_ROOT` and
 `TESTRELAY_APPLICATIONS`, a colon-separated list of app directories.
 macOS Launch Services can still select an already running app.
@@ -111,7 +127,7 @@ your home) or repeat `--copy-home`. Choose paths that do not overlap the
 existing copies. For example, if you have a personal .editorconfig, run
 
 ```sh
-testrelay run --copy-home .editorconfig -- sh -c 'cat "$HOME/.editorconfig"'
+mbt run --copy-home .editorconfig -- sh -c 'cat "$HOME/.editorconfig"'
 ```
 
 Use trusted code only. The project and extra paths may contain credentials,
@@ -133,7 +149,7 @@ Keep the source and temporary folder on the same APFS volume. The project
 copy skips .git, .build and DerivedData at every depth. It rejects absolute
 links, parent-relative links and special files. Avoid editing the source
 during preparation. A trusted build that cannot run under the filter may use
-`testrelay run --workspace-only -- swift build`. This skips the developer
+`mbt run --workspace-only -- swift build`. This skips the developer
 profile and allows writes outside the project copy.
 
 ## Offscreen tests for your own AppKit views
@@ -158,7 +174,7 @@ func exercise(_ panel: NSView) throws {
 }
 ```
 
-Build the test executable first, then use `testrelay run -- /absolute/path/to/test`.
+Build the test executable first, then use `mbt run -- /absolute/path/to/test`.
 Assert your own application state after each action. See
 [the runnable example](Sources/testrelay/OffscreenDemo.swift). The helper
 hit-tests the view, edits an enabled plain text field and invokes buttons
@@ -172,11 +188,11 @@ when `TESTRELAY_FRAME` is set. Dashboard and menu previews read this file
 
 ## Watch an AppKit unit test
 
-Run `testrelay display`, then choose **Automation → Run unit test**.
+Run `mbt display`, then choose **Automation → Run unit test**.
 To launch straight into the test, run the executable in the packaged app.
 
 ```sh
-/Users/Shared/TestRelay.app/Contents/MacOS/testrelay display --unit-test
+"/Users/Shared/Mac Build Tools.app/Contents/MacOS/mbt" display --unit-test
 ```
 
 The viewer opens without asking to become the active app. A separate XCTest
@@ -189,13 +205,13 @@ installation must be selected. The command keeps the viewer open for inspection.
 For your own AppKit unit tests, use the [sample XCTest](Examples/Probe/UnitTests/ProbeFormTests.swift)
 as a guide. Import TestRelayKit in your test target, call `publish()` after
 each visible change, and run the trusted, compiled test bundle from the
-desktop’s Shell. A headless test must keep its views detached. TestRelay
+desktop’s Shell. A headless test must keep its views detached. Mac Build Tools
 cannot redirect windows or system input from arbitrary tests. For tests that
 launch apps with `XCUIApplication`, use the VM option below.
 
 ## Desktop inside a window
 
-Run `testrelay display` to open the legacy workspace viewer. The
+Run `mbt display` to open the legacy workspace viewer. The
 default viewer draws its own Dock, desktop icons and windows. No extra display,
 Screen Recording, Accessibility grant or separate login is needed. There is
 no screen stream in this mode. Input goes to ordinary local controls.
@@ -230,7 +246,7 @@ desktop zoom an individual tool.
   with a PNG up to 8 MiB. The first frame opens the pane. Click **Run demo**
   in an empty Automation window to see the built-in test.
 
-**Scope.** The tools are part of TestRelay. They do not control your
+**Scope.** The tools are part of Mac Build Tools. They do not control your
 Finder or system Dock. macOS can still access the workspace under your
 login. The viewer does not intercept arbitrary app windows or Device Hub. Running a GUI program or XCUITest in Shell can still put windows
 or input on your regular desktop. Use trusted scripts only.
@@ -312,7 +328,7 @@ combines the base with a writable sparse overlay. Booting does not require
 unpacking another full disk. The command-line probe uses a private Disk
 Utility shadow file for Tart. Each session gets its own NVRAM and writes.
 Closing the session ejects its volume and discards the writes. A compressed
-folder can be used with TestRelay or `vm_probe.py --image`. For a
+folder can be used with Mac Build Tools or `vm_probe.py --image`. For a
 standalone Tart disk, omit `--compact`.
 
 For the full, unmodified image, use `Scripts/prepare_image.py --download`
@@ -332,12 +348,12 @@ The library shows complete images and their base disk allocation. Choose
 containing `config.json`, `nvram.bin` and either `disk.img` or `disk.dmg`
 outside the library.
 The folder needs to be on the same APFS volume as the system temporary
-folder. Shut the base down first. TestRelay can reopen its own frozen
+folder. Shut the base down first. Mac Build Tools can reopen its own frozen
 simulator layer. Foreign Tart stacks and suspended bases are unsupported.
 
 ```sh
-testrelay display --isolated
-testrelay display --isolated --base "$HOME/Documents/TestRelay/VMs/readonly.nosync"
+mbt display --isolated
+mbt display --isolated --base "$HOME/Documents/TestRelay/VMs/readonly.nosync"
 ```
 
 The second command boots directly from a private copy. The `--simulator`
@@ -389,8 +405,8 @@ Use the guest desktop for tools that must stay away from your local devices.
 
 ## Background Mac app trial
 
-Run `testrelay display --background` from the packaged app to open
-**TestRelay • App Preview**. A separate DesktopProbe.app process renders
+Run `mbt display --background` from the packaged app to open
+**Mac Build Tools • App Preview**. A separate DesktopProbe.app process renders
 its AppKit form offscreen. Select **Run Check** in the toolbar to enter and
 confirm three phrases. Drag an edge to resize the panel. Closing it deletes
 the workspace. Use the box in the menu bar to choose **Show Preview** or
@@ -404,19 +420,19 @@ The others run unattended. They share the current login and require Screen
 Recording and Accessibility. They never connect to Simulator or boot a VM.
 
 ```sh
-testrelay display --background --virtual-display
-testrelay display --background --virtual-display --check
-testrelay display --background --virtual-display --script Examples/background.json
-Scripts/check-background.py /Users/Shared/TestRelay.app
+mbt display --background --virtual-display
+mbt display --background --virtual-display --check
+mbt display --background --virtual-display --script Examples/background.json
+Scripts/check-background.py "/Users/Shared/Mac Build Tools.app"
 ```
 
 The display touches the existing desktop at one corner, so there is no
 shared edge for the pointer to cross. macOS can still see the display.
-TestRelay checks the layout and streams only the DesktopProbe process.
+Mac Build Tools checks the layout and streams only the DesktopProbe process.
 Closing the viewer releases the display and deletes the workspace.
 
 DesktopProbe.app reads `TESTRELAY_DISPLAY_ID` before showing its window
-and avoids activation. TestRelay edits its text field and presses its
+and avoids activation. Mac Build Tools edits its text field and presses its
 button through Accessibility. The automated checks stop if the foreground
 app changes or the pointer leaves the original displays. They report if
 the pointer moved on those displays, including when you moved it yourself.
@@ -430,9 +446,9 @@ experiment applies only to the cooperating probe. Other apps can take focus.
 
 ## Extended display for standalone Mac apps
 
-Run `testrelay display --extended` to create a monitor that your physical
+Run `mbt display --extended` to create a monitor that your physical
 pointer **can** enter. Only use this mode when that is acceptable.
-Allow Screen Recording and Accessibility for the launching app. TestRelay
+Allow Screen Recording and Accessibility for the launching app. Mac Build Tools
 creates a 1440 × 900 virtual monitor with a plain background and a native test
 app. Click a field in the video and type directly. The inline editor supports
 selection, backspace, arrow keys and paste. Edits update the target field
@@ -451,7 +467,7 @@ or pointer capture is used.
 
 **Open app…** launches the selected native executable in the viewer's disposable
 project with your developer profile. Choose a trusted test build that is not
-running. TestRelay places windows and sends Accessibility actions only to
+running. Mac Build Tools places windows and sends Accessibility actions only to
 the child it launched. Switching apps stops that child and keeps the files.
 **Stop & delete** stops the app and shell and removes the workspace. Closing
 the viewer also releases the monitor.
@@ -492,14 +508,14 @@ real desktop.
 
 ## Run a test command in a disposable Mac
 
-Use the CLI inside a packaged TestRelay.app. No service needs
+Use the CLI inside a packaged Mac Build Tools.app. No service needs
 to stay running. Check what is installed before choosing a download.
 
 ```sh
-testrelay vm status
-testrelay vm install-tart
-testrelay vm install-template
-testrelay vm status --require-ready
+mbt vm status
+mbt vm install-tart
+mbt vm install-template
+mbt vm status --require-ready
 ```
 
 Each install is optional. A standard Tart installation or an existing template
@@ -513,8 +529,8 @@ free and a 70.27 GB download. It creates the compact, read-only image at
 From a trusted Git project's root, run one command per guest.
 
 ```sh
-testrelay vm run -- swift test
-testrelay vm run --window -- /bin/zsh -fc \
+mbt vm run -- swift test
+mbt vm run --window -- /bin/zsh -fc \
   'xcodebuild test -scheme Demo -destination platform=macOS -parallel-testing-enabled NO -resultBundlePath "$TESTRELAY_TEST_RESULTS"'
 ```
 
@@ -533,7 +549,7 @@ send only the resulting bundle. Use the same Xcode version on both sides.
 ```sh
 xcodebuild build-for-testing -scheme Demo -destination platform=macOS \
   -testProductsPath "$PWD/Demo.xctestproducts"
-testrelay vm run --products "$PWD/Demo.xctestproducts" -- -destination platform=macOS
+mbt vm run --products "$PWD/Demo.xctestproducts" -- -destination platform=macOS
 ```
 
 Each run queues for a fresh guest with four virtual CPUs and its own
@@ -543,7 +559,7 @@ allocation only after testing the chosen image and suite.
 The default is headless. There are no shared folders, clipboard or network
 connection. The command runs from the copied project root and its exit status goes back to the
 caller. Use `--timeout 1800` for a longer command or `--memory-gib 8` to
-change guest memory for one job (4–16 GiB). TestRelay copies a
+change guest memory for one job (4–16 GiB). Mac Build Tools copies a
 `$TESTRELAY_TEST_RESULTS` bundle back to `~/Library/Logs/TestRelay/Tests/`
 and removes the guest, including on failure. An export run with `--products`
 must report at least one passing test in the result bundle. It never retries
@@ -551,13 +567,13 @@ on the host.
 
 ## Simulator templates
 
-For a prepared Xcode base, run `testrelay vm install-runtime` once.
+For a prepared Xcode base, run `mbt vm install-runtime` once.
 This is an explicit download inside a fresh setup VM. Only this step needs
 guest networking. It receives no project, folder share or host credentials.
 If you already have an Xcode export, use the offline command instead.
 
 ```sh
-testrelay vm install-runtime --from /path/to/iphonesimulator_27.3_24C64.exportedBundle
+mbt vm install-runtime --from /path/to/iphonesimulator_27.3_24C64.exportedBundle
 ```
 
 The offline installer shares a read-only snapshot of just that export with
@@ -574,8 +590,8 @@ directly, use its own scheme and a destination available in the guest.
 
 ```sh
 ios="$HOME/Documents/TestRelay/VMs/iOS.nosync"
-testrelay vm status --image "$ios" --require-ready
-testrelay vm run --image "$ios" --timeout 1800 -- /bin/zsh -fc \
+mbt vm status --image "$ios" --require-ready
+mbt vm run --image "$ios" --timeout 1800 -- /bin/zsh -fc \
   'xcodebuild test -scheme Demo -destination "platform=iOS Simulator,name=iPhone 18 Pro" -parallel-testing-enabled NO -resultBundlePath "$TESTRELAY_TEST_RESULTS"'
 ```
 
@@ -592,7 +608,7 @@ For MCP clients, run the following command over standard input
 and output, using the absolute path to the installed executable.
 
 ```sh
-testrelay vm agent --root /absolute/path/to/project --window
+mbt vm agent --root /absolute/path/to/project --window
 ```
 
 Omit `--window` to stay headless. Use `--image` to select a prepared guest.
@@ -622,7 +638,7 @@ and input permissions. You can also use the optional window yourself.
 These controls operate the Mac desktop. Use Xcode tests for iOS apps.
 Disconnecting or leaving the desktop idle for five minutes releases the guest.
 Each active desktop holds the same low-memory slot as a test job. Discard it
-when done so another session can start. The older `testrelay mcp` command
+when done so another session can start. The older `mbt mcp` command
 works in the host login and shares host services.
 
 ## Disposable macOS VM probe
@@ -669,7 +685,7 @@ test and zero failures. It stops and deletes its clone on completion, failure
 or cancellation. A forced kill can leave a clone named `mc-probe-…`.
 
 Use `--low-memory` to run one VM job at a time. The probe waits for other
-TestRelay VM probes under the same host login before it builds anything.
+Mac Build Tools VM probes under the same host login before it builds anything.
 Queued jobs have no clone or staged Xcode. Normal jobs can still run together
 when no low-memory job holds the lock. This limits overlap across checkouts
 while leaving the per-guest memory setting alone. Other VM applications run
@@ -710,10 +726,10 @@ These commands also create a system-visible extended display. From this
 checkout, with the required permissions already granted, run
 
 ```sh
-testrelay display --check
-testrelay display --script Examples/display.json
-testrelay display --script Examples/generate-files.json
-testrelay display --app /path/to/YourTestBuild.app --script your-test.json
+mbt display --check
+mbt display --script Examples/display.json
+mbt display --script Examples/generate-files.json
+mbt display --app /path/to/YourTestBuild.app --script your-test.json
 ```
 
 The first three commands use the bundled test app. Scripted runs have no viewer
@@ -743,7 +759,7 @@ It uses process-scoped Accessibility actions and targeted keyboard and scroll
 events. Canvas controls, secure fields, system shortcuts, cross-app drags and
 arbitrary XCUITest input are outside its scope.
 Native apps may show a window on your screen before placement, activate
-themselves or communicate with host services. TestRelay stops the run
+themselves or communicate with host services. Mac Build Tools stops the run
 if it observes the child in front or cannot place a window. This is a
 best-effort check. A transient focus change can still interrupt you. The
 monitor uses undocumented CoreGraphics APIs and remains an extension of your
@@ -758,7 +774,7 @@ background app automation. [SpaceO](https://github.com/ParthJadhav/SpaceO) and
 monitors with targeted input and describe focus limitations. [FreeDock](https://github.com/Rubyherp/FreeDock)
 shows independent launchers on macOS. [ThanasOS](https://github.com/Thanas-R/Thanas-OS)
 and [macos-web](https://github.com/StarKnightt/macos-web) explore desktop
-interactions in a browser. TestRelay uses its own SwiftUI and AppKit
+interactions in a browser. Mac Build Tools uses its own SwiftUI and AppKit
 implementation and has no runtime dependency on these projects.
 
 ## Agents and compatibility
@@ -803,6 +819,17 @@ TESTRELAY_TEST_IOS_CLI="$app/Contents/MacOS/testrelay" \
 
 [MIT license](LICENSE)
 
+## Updates
+
+Signed Mac Build Tools releases check for updates automatically while the
+app runs. Use **Mac Build Tools → Check for Updates…** to check now. The same
+menu lets you turn off scheduled checks or opt in to **Automatically Install
+Updates**. The updater declines a relaunch during active runner jobs, cache
+preparation or active sessions. CLI commands never start the updater.
+
+TestRelay 0.3.0 and earlier builds need a one-time manual upgrade. Local builds
+offer **View Releases…** and do not check for updates.
+
 ## Package a release
 
 Build on Apple Silicon. From the repository root, choose a new output folder.
@@ -816,7 +843,17 @@ Scripts/release.sh --local "$app" .build/distribution-local
 ```
 
 For distribution, use a Developer ID Application identity in the signing
-Mac's keychain and an existing notarytool profile.
+Mac's keychain and an existing notarytool profile. Use the existing Sparkle key in the
+signing Mac’s Keychain. Verify its public key matches `SUPublicEDKey` in
+Scripts/package.sh before signing. The release script rejects a mismatch.
+
+```sh
+.build/artifacts/sparkle/Sparkle/bin/generate_keys --account org.testrelay.desktop -p
+```
+
+Increment both CFBundleVersion and CFBundleShortVersionString in
+Scripts/package.sh for each new release and rebuild the app. The build number
+determines whether Sparkle offers the update.
 
 ```sh
 SIGNING_IDENTITY='Developer ID Application: YOUR NAME (TEAMID)' \
@@ -832,6 +869,12 @@ Only publish the files after the script succeeds. Check the distribution
 field in release.json and run `shasum -a 256 -c SHA256SUMS` in the output
 folder before publishing.
 
+The signed release also contains a signed `appcast.xml`. Publish it unchanged
+alongside the ZIP, DMG, checksums and release.json in the same GitHub release.
+Use the tag `v<CFBundleShortVersionString>` and mark the release as Latest.
+The feed points to the versioned ZIP. Replacing the ZIP or editing the feed
+requires signing again. Never publish the private signing key.
+
 ## Startup and display
 
 Open the gear in the dashboard for **Startup and display**. Launch at
@@ -844,11 +887,11 @@ display override lasts for this process, while the setting in the app
 persists. Login registration persists until disabled.
 
 ```sh
-testrelay app --launch-at-login --keep-mac-awake
-testrelay app --no-launch-at-login
-testrelay app --menu-bar --keep-awake
-testrelay app --dim-display
-testrelay app --allow-sleep
+mbt app --launch-at-login --keep-mac-awake
+mbt app --no-launch-at-login
+mbt app --menu-bar --keep-awake
+mbt app --dim-display
+mbt app --allow-sleep
 ```
 
 - **Keep Mac awake** lets the display sleep. This works for headless Tart.

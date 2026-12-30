@@ -1,6 +1,6 @@
-# TestRelay network runner
+# Mac Build Tools network runner
 
-Run trusted macOS or iOS Simulator tests on a spare Mac. TestRelay is the
+Run trusted macOS or iOS Simulator tests on a spare Mac. Mac Build Tools is the
 app on the host and the CLI on the client. No Cascade installation, Tart,
 VM image, SSH server, or separate account is required.
 
@@ -17,10 +17,10 @@ uses its own Xcode, simulator and build folders. The host stages the source
 and results, then discards the VM. Only session and result locations apply.
 A missing template or failed VM job never triggers native execution.
 
-To require a particular environment, use `testrelay test --host mini --engine tart`
+To require a particular environment, use `mbt test --host mini --engine tart`
 or `--engine mac` with the project and scheme. A mismatch stops before
 the project is uploaded. Without `--host`, the same CLI runs locally and
-uses the local picker selection, initially Local Mac. The original `testrelay remote mini` command still works.
+uses the local picker selection, initially Local Mac. The original `mbt remote mini` command still works.
 
 ## Spare Mac
 
@@ -29,7 +29,7 @@ uses the local picker selection, initially Local Mac. The original `testrelay re
    prepare the Tart iOS template. Keep this Mac signed in and the
    desktop available for UI tests. Approve macOS test automation prompts
    locally on the first run.
-2. Copy this build of TestRelay.app to Applications and open it. Select
+2. Copy this build of Mac Build Tools.app to Applications and open it. Select
    **Remote Access → Start sharing**. Allow local network access and incoming
    connections when macOS asks. The Mac advertises `_testrelay._tcp` on
    Bonjour. The host accepts private IPv4 connections. Use the same trusted
@@ -45,21 +45,21 @@ or **Revoke** to stop the job and remove that client's access.
 
 ## Sending Mac
 
-Install the same TestRelay.app and Xcode Command Line Tools, including Git.
+Install the same Mac Build Tools.app and Xcode Command Line Tools, including Git.
 Only the host needs full Xcode. Use the executable inside the app. In Terminal
 you can add it to the current shell's path with
 
 ```sh
-export PATH="/Applications/TestRelay.app/Contents/MacOS:$PATH"
-testrelay hosts
-testrelay pair mini
+export PATH="/Applications/Mac Build Tools.app/Contents/MacOS:$PATH"
+mbt hosts
+mbt pair mini
 ```
 
 Paste the invitation at the hidden prompt. `mini` is a local name you choose.
-If Bonjour resolution is blocked, pair with `testrelay pair mini --address 192.168.1.42`,
+If Bonjour resolution is blocked, pair with `mbt pair mini --address 192.168.1.42`,
 using the spare Mac's actual LAN address. The invitation contains a pinned
 certificate fingerprint, so an address change cannot authorize another host.
-Use `testrelay forget mini` to discard the local token. Also revoke the
+Use `mbt forget mini` to discard the local token. Also revoke the
 old client on the host. The app stores the host identity, authorized client
 token hashes and local runner credentials under
 `~/Library/Application Support/TestRelay/Network`. Keep that folder private.
@@ -67,8 +67,8 @@ token hashes and local runner credentials under
 From the root of a trusted Git checkout, use a shared Xcode scheme. For example,
 
 ```sh
-testrelay test --host mini --project Demo.xcodeproj --scheme DemoMac
-testrelay test --host mini --engine tart --project Demo.xcworkspace --scheme DemoMobile --ios "iPhone 18 Pro" --os 27.3
+mbt test --host mini --project Demo.xcodeproj --scheme DemoMac
+mbt test --host mini --engine tart --project Demo.xcworkspace --scheme DemoMobile --ios "iPhone 18 Pro" --os 27.3
 ```
 
 Use your actual project, scheme, installed model and runtime. Omit `--os` for
@@ -79,7 +79,7 @@ The default is `~/Library/Developer/TestRelay/Results/run-*/Tests.xcresult`.
 For Cascade or another CI client, set the ordinary test command to
 
 ```sh
-/Applications/TestRelay.app/Contents/MacOS/testrelay test --host mini --project Demo.xcodeproj --scheme DemoMac
+"/Applications/Mac Build Tools.app/Contents/MacOS/mbt" test --host mini --project Demo.xcodeproj --scheme DemoMac
 ```
 
 Run from the Git root under the user that paired the runner. The command sends tracked and non-ignored new files, including local
@@ -90,11 +90,12 @@ available. An unavailable runner fails the command without executing it locally.
 
 ## Build locations
 
-Open **TestRelay → Local Mac → Locations** on the spare Mac. Default
+Open **Mac Build Tools → Test Runner → Local Mac → Disposable Locations** on the spare Mac. Default
 settings put the standard Xcode test build files inside a private job
 directory. No setup is required. Pick an existing folder to move any group
-to a different volume. Use the reset arrow for one row or **Restore defaults**
-for all rows, then **Save**. Stop and restart sharing for host changes to apply.
+to a different volume. Click **Edit** on a row or use the minus button to remove it.
+Changes save immediately. **Restore** brings back default locations.
+Required temporary folders remain private even when removed from the list. Stop and restart sharing for host changes to apply.
 Changing a path leaves prior files and the previous folder untouched.
 
 On the sending Mac use the same panel to set **Saved test results**. This
@@ -124,12 +125,12 @@ arbitrary script writes remain outside this arrangement.
 To manage the same settings locally from Terminal, run
 
 ```sh
-testrelay locations
-testrelay locations --help
-testrelay locations --sessions "/Volumes/Build SSD/Jobs" --derived "/Volumes/Build SSD/DerivedData"
-testrelay locations --xcode /Applications/Xcode.app
-testrelay locations --derived default
-testrelay locations --reset
+mbt locations
+mbt locations --help
+mbt locations --sessions "/Volumes/Build SSD/Jobs" --derived "/Volumes/Build SSD/DerivedData"
+mbt locations --xcode /Applications/Xcode.app
+mbt locations --derived default
+mbt locations --reset
 ```
 
 The last command resets every override on this Mac. The folder selection

@@ -74,7 +74,7 @@ final class HostPower: ObservableObject {
         policy = value
         if save { UserDefaults.standard.set(value.rawValue, forKey: "displayPolicy") }
         if !value.options.isEmpty {
-            activity = ProcessInfo.processInfo.beginActivity(options: value.options, reason: "Keep the TestRelay host available")
+            activity = ProcessInfo.processInfo.beginActivity(options: value.options, reason: "Keep the Mac Build Tools host available")
         }
         dimAfter = Date().addingTimeInterval(30)
         monitor = Task { [weak self] in
@@ -142,7 +142,7 @@ struct HostSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             Text("Startup and display").font(.headline)
-            Toggle("Launch TestRelay at login", isOn: Binding(
+            Toggle("Launch Mac Build Tools at login", isOn: Binding(
                 get: { power.login == .enabled || power.login == .requiresApproval }, set: power.changeLogin))
             if power.login == .requiresApproval {
                 Button("Approve in Login Items…") { SMAppService.openSystemSettingsLoginItems() }
@@ -150,7 +150,7 @@ struct HostSettings: View {
             if !power.problem.isEmpty { Text(power.problem).foregroundStyle(.red) }
             Text("Network sharing stays off until you start it.").font(.callout).foregroundStyle(.secondary)
             Divider()
-            Picker("While TestRelay is open", selection: Binding(get: { power.policy }, set: { power.set($0) })) {
+            Picker("While Mac Build Tools is open", selection: Binding(get: { power.policy }, set: { power.set($0) })) {
                 ForEach(DisplayPolicy.allCases, id: \.self) { Text($0.name).tag($0) }
             }.pickerStyle(.radioGroup)
             if power.policy == .dim {

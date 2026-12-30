@@ -1,4 +1,4 @@
-"""Private control pipe from TestRelay.app and a bounded, paired test host."""
+"""Private control pipe from Mac Build Tools.app and a bounded, paired test host."""
 import contextlib
 import fcntl
 import ipaddress

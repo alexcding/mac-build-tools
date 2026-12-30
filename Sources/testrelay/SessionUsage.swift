@@ -146,7 +146,7 @@ struct UsageLabels: View {
     var body: some View {
         HStack(spacing: compact ? 10 : 16) {
             metric("Memory", icon: "memorychip", count: memory)
-                .help("TestRelay \(Self.bytes(owner)) + direct child \(Self.bytes(child)). Excludes other processes.")
+                .help("Mac Build Tools \(Self.bytes(owner)) + direct child \(Self.bytes(child)). Excludes other processes.")
             metric("Storage", icon: "internaldrive", count: disk?.privateBytes)
                 .help("Private workspace storage. Files total \(Self.bytes(disk?.logicalBytes)) including shared APFS data.")
         }

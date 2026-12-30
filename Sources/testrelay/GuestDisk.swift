@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-// A standalone Tart base or a compressed TestRelay base. In particular,
+// A standalone Tart base or a compressed Mac Build Tools base. In particular,
 // never import shares, network settings or startup commands from the base.
 struct GuestDisk: Sendable {
     // Keep the library separate from disposable session copies.

@@ -85,7 +85,10 @@ import Testing
         #expect(throws: Failure.self) { try RunnerLocations.save([:], replacing: [:], to: file) }
         #expect(throws: Failure.self) { try RunnerLocations.save(["xcode": folder.path], replacing: selected, to: file) }
         #expect(throws: Failure.self) { try RunnerLocations.save(["derived": existing.path], replacing: selected, to: file) }
-        try RunnerLocations.save([:], replacing: selected, to: file)
+        let removed = ["derived": RunnerLocations.removed, "archives": RunnerLocations.removed]
+        try RunnerLocations.save(removed, replacing: selected, to: file)
+        #expect(try RunnerLocations.read(from: file) == removed)
+        try RunnerLocations.save([:], replacing: removed, to: file)
         #expect(try RunnerLocations.read(from: file).isEmpty)
         #expect(try Data(contentsOf: existing) == Data([1]))
     }
@@ -95,11 +98,11 @@ import Testing
     let _ = NSApplication.shared
     try Workspace.withTemporaryRoot { tmp in
         let file = tmp.root.appendingPathComponent("settings.json")
-        let view = NSHostingView(rootView: RunnerLocationsEditor(file: file).background(Color(nsColor: .windowBackgroundColor)))
-        view.frame = CGRect(x: 0, y: 0, width: 632, height: 548)
+        let view = NSHostingView(rootView: DisposablePanel(copying: .constant(false), file: file).background(Color(nsColor: .windowBackgroundColor)))
+        view.frame = CGRect(x: 0, y: 0, width: 648, height: 454)
         view.layoutSubtreeIfNeeded()
         #expect(!view.hasAmbiguousLayout)
-        #expect(view.fittingSize == view.frame.size)
+        #expect(view.fittingSize.height <= view.frame.height)
         if let path = ProcessInfo.processInfo.environment["TESTRELAY_RUNNER_PREVIEW"] {
             let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: rep)

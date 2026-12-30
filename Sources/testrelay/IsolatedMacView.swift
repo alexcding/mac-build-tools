@@ -161,7 +161,7 @@ struct IsolatedMacView: View {
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "Start Private Copy"
-        panel.message = "Choose a shut-down Tart Mac or a compressed TestRelay base. New Folder creates an empty folder for VM files."
+        panel.message = "Choose a shut-down Tart Mac or a compressed Mac Build Tools base. New Folder creates an empty folder for VM files."
         panel.directoryURL = library
         return panel
     }

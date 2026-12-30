@@ -471,7 +471,7 @@ final class VirtualDesktop: NSObject, ObservableObject, NSWindowDelegate {
         let panel = NSPanel(contentRect: .zero,
                             styleMask: [.titled, .closable, .resizable, .nonactivatingPanel],
                             backing: .buffered, defer: false)
-        panel.title = "TestRelay • App Preview"
+        panel.title = "Mac Build Tools • App Preview"
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.level = .floating
@@ -512,7 +512,7 @@ final class VirtualDesktop: NSObject, ObservableObject, NSWindowDelegate {
         let controller = NSHostingController(rootView: content)
         controller.sizingOptions = [.minSize]
         let viewer = NSWindow(contentViewController: controller)
-        viewer.title = "TestRelay • Virtual Desktop"
+        viewer.title = "Mac Build Tools • Virtual Desktop"
         viewer.isReleasedWhenClosed = false
         viewer.configureViewer()
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(revealRequested(_:)),
@@ -526,8 +526,8 @@ final class VirtualDesktop: NSObject, ObservableObject, NSWindowDelegate {
         self.window = viewer
         if unitPreview || guest != nil || background {
             // Automation may open the viewer while someone types in another app.
-            if background { viewer.title = "TestRelay • Background Mac App" }
-            else { viewer.title = guest != nil ? "TestRelay • Isolated Mac" : "TestRelay • AppKit Unit Test" }
+            if background { viewer.title = "Mac Build Tools • Background Mac App" }
+            else { viewer.title = guest != nil ? "Mac Build Tools • Isolated Mac" : "Mac Build Tools • AppKit Unit Test" }
             viewer.orderFrontRegardless()
         } else {
             viewer.showSession()
@@ -543,7 +543,7 @@ final class VirtualDesktop: NSObject, ObservableObject, NSWindowDelegate {
         failed = false
         message = "Connecting the virtual display…"
         guard CGPreflightScreenCaptureAccess() || (!checking && CGRequestScreenCaptureAccess()) else {
-            fail("Allow Screen Recording for TestRelay in System Settings, then reopen the app.")
+            fail("Allow Screen Recording for Mac Build Tools in System Settings, then reopen the app.")
             return
         }
         if background {
@@ -621,7 +621,7 @@ final class VirtualDesktop: NSObject, ObservableObject, NSWindowDelegate {
             if background, session == nil {
                 let app = backgroundProbe
                 guard Bundle(url: app)?.bundleIdentifier == "org.testrelay.probe" else {
-                    throw Failure("Use the packaged TestRelay app for the background trial.")
+                    throw Failure("Use the packaged Mac Build Tools app for the background trial.")
                 }
                 report("Background display \(id) at \(CGDisplayBounds(id)) · no shared edges")
                 launch(app)

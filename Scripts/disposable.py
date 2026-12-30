@@ -75,7 +75,7 @@ def check():
         journal = folder / "pending-folders.json"
         with runner_locations.session(parent, settings, journal) as layout:
             locations = [layout.root] + [getattr(layout, key) for key in runner_locations.KEYS
-                                         if key not in ("sessions", "results", "xcode")]
+                                         if key not in ("sessions", "results", "xcode") and getattr(layout, key) is not None]
             for path in locations:
                 path.mkdir(mode=0o700, parents=True, exist_ok=True)
                 with (path / ".testrelay-write").open("xb") as probe:
