@@ -56,7 +56,16 @@ if [[ $mode == --sign ]]; then
   sign=(-s "$SIGNING_IDENTITY" --timestamp --options runtime)
 fi
 notarize() {
-  xcrun notarytool submit "$1" "${auth[@]}" --wait --output-format plist > "$tmp/status.plist"
+  if ! xcrun notarytool submit "$1" "${auth[@]}" --wait --verbose --output-format plist > "$tmp/status.plist" 2> "$tmp/notary.log"; then
+    # Its own checks of the file, and how the file starts and ends. The rest of that log may hold a token.
+    grep -E "PREFLIGHT|^Error" "$tmp/notary.log" >&2 || true
+    ls -l "$1" >&2
+    head -c 16 "$1" | xxd >&2
+    tail -c 512 "$1" | xxd >&2
+    df -h "$tmp" >&2
+    [[ $1 != *.dmg ]] || hdiutil verify "$1" >&2 || true
+    return 1
+  fi
   plutil -p "$tmp/status.plist"
   [[ $(plutil -extract status raw "$tmp/status.plist") == Accepted ]]
   xcrun stapler staple "$2"
