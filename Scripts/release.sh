@@ -90,7 +90,20 @@ if [[ $mode == --sign ]]; then
 fi
 ditto -c -k --keepParent "$app" "$zip"
 ln -s /Applications "$tmp/image/Applications"
-hdiutil create -quiet -volname "Mac Build Tools" -srcfolder "$tmp/image" -format UDZO -fs HFS+ "$dmg"
+# hdiutil has written images without a partition table and reported success, so each is checked before it is signed.
+made=
+for tool in ${IMAGE_TOOLS:-hdiutil hdiutil diskutil}; do
+  rm -f "$dmg"
+  if [[ $tool == hdiutil ]]; then
+    hdiutil create -quiet -volname "Mac Build Tools" -srcfolder "$tmp/image" -format UDZO -fs HFS+ "$dmg" || continue
+  else
+    diskutil image create from --format UDZO --volumeName "Mac Build Tools" "$tmp/image" "$dmg" > /dev/null 2>&1 || continue
+  fi
+  if hdiutil verify -quiet "$dmg"; then made=$tool; break; fi
+  echo "$tool made a disk image that can't be read." >&2
+done
+[[ -n $made ]] || { echo "No readable disk image could be made on this Mac." >&2; exit 1; }
+echo "Disk image made with $made."
 if [[ $mode == --sign ]]; then
   codesign -s "$SIGNING_IDENTITY" --timestamp "$dmg"
   notarize "$dmg" "$dmg"
