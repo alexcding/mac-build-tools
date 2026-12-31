@@ -78,7 +78,7 @@ def check():
                                          if key not in ("sessions", "results", "xcode") and getattr(layout, key) is not None]
             for path in locations:
                 path.mkdir(mode=0o700, parents=True, exist_ok=True)
-                with (path / ".testrelay-write").open("xb") as probe:
+                with (path / ".mbt-write").open("xb") as probe:
                     probe.write(b"test")
             count, _ = snapshot(items, layout.home)
         if any(path.exists() for path in locations):

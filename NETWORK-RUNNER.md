@@ -43,7 +43,7 @@ uses the local picker selection, initially This Mac. The original `mbt remote mi
    locally on the first run.
 2. Copy this build of Mac Build Tools.app to Applications and open it. Select
    **This Mac** and turn on **Accept work**, or its **Tart VM** tab to use a VM. Allow local network access and incoming
-   connections when macOS asks. The Mac advertises `_testrelay._tcp` on
+   connections when macOS asks. The Mac advertises `_macbuildtools._tcp` on
    Bonjour. The host accepts private IPv4 connections. Use the same trusted
    LAN on both Macs. The app requests that the system stay awake while sharing.
 3. Choose **Settings → Invite a Mac → New invitation → Copy invitation**. Transfer it privately to
@@ -74,7 +74,7 @@ certificate fingerprint, so an address change cannot authorize another host.
 Use `mbt forget mini` to discard the local token. Also revoke the
 old client on the host. The app stores the host identity, authorized client
 token hashes and local runner credentials under
-`~/Library/Application Support/TestRelay/Network`. Keep that folder private.
+`~/Library/Application Support/MacBuildTools/Network`. Keep that folder private.
 
 From the root of a trusted Git checkout, use a shared Xcode scheme. For example,
 
@@ -86,7 +86,7 @@ mbt test --host mini --environment tart --project Demo.xcworkspace --scheme Demo
 Use your actual project, scheme, installed model and runtime. Omit `--os` for
 the newest installed compatible iOS version. Use `--plan` to select a test
 plan or `--results` to choose a parent folder for returned bundles.
-The default is `~/Library/Developer/TestRelay/Results/run-*/Tests.xcresult`.
+The default is `~/Library/Developer/MacBuildTools/Results/run-*/Tests.xcresult`.
 
 For CI, or an editor or agent that takes a test command, use
 
@@ -201,7 +201,7 @@ takes priority for a single run. Each result has its own `run-*` directory.
 | Location | Default and scope |
 | --- | --- |
 | Xcode | Current system selection. A custom Xcode.app sets DEVELOPER_DIR for this runner alone. |
-| Session files | A new folder under `~/Library/Application Support/TestRelay/Network/Host/Sessions.noindex` with project, logs, transfers and outgoing result bundle |
+| Session files | A new folder under `~/Library/Application Support/MacBuildTools/Network/Host/Sessions.noindex` with project, logs, transfers and outgoing result bundle |
 | Temporary home and files | Private HOME, TMPDIR, TMP and TEMP |
 | DerivedData | Per-job build database, index, SDK cache and build logs |
 | Build products and intermediates | SYMROOT and OBJROOT inside DerivedData, including precompiled headers |
@@ -209,7 +209,7 @@ takes priority for a single run. Each result has its own `run-*` directory.
 | Module and compilation caches | Private Clang and Swift module caches under DerivedData. The compilation cache is kept between runs when `cache` is on |
 | Package checkouts and cache | Dedicated Swift package folders and disabled shared repository cache |
 | Developer tools cache | Per-job CACHE_ROOT, CCHROOT, XDG and Cargo caches |
-| Archives and exports | Temporary folders for build scripts using `$TESTRELAY_ARCHIVES` and `$TESTRELAY_EXPORTS` |
+| Archives and exports | Temporary folders for build scripts using `$MBT_ARCHIVES` and `$MBT_EXPORTS` |
 | Saved test results | A retained copy of the returned test bundle on the sender |
 
 The test action does not create an archive or export on its own. Build
@@ -233,7 +233,7 @@ mbt locations --reset
 ```
 
 The last command resets every override on this Mac. The folder selection
-is stored in `~/Library/Application Support/TestRelay/Network/locations.json`.
+is stored in `~/Library/Application Support/MacBuildTools/Network/locations.json`.
 Client requests cannot select host folders, even from an Admin. A selected parent is never a
 cleanup target. Each job creates a private subfolder in each distinct parent,
 at the same path each time for one project so Xcode can reuse compiled code, with one name shared across those volumes. Cleanup checks the identity of

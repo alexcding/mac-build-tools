@@ -11,7 +11,7 @@ source_app=$2
 version=$(plutil -extract CFBundleShortVersionString raw "$source_app/Contents/Info.plist")
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 [[ $(plutil -extract CFBundleIdentifier raw "$source_app/Contents/Info.plist") == com.alexcding.macbuildtools ]]
-[[ $(lipo -archs "$source_app/Contents/MacOS/testrelay") == arm64 ]]
+[[ $(lipo -archs "$source_app/Contents/MacOS/MacBuildTools") == arm64 ]]
 if [[ $mode == --sign ]]; then
   # The same dedicated Keychain entry signs the ZIP and the feed.
   unset SPARKLE_KEY_FILE
@@ -36,7 +36,7 @@ app="$tmp/image/Mac Build Tools.app"
 ditto "$source_app" "$app"
 cp LICENSE "$app/Contents/Resources/"
 # SwiftPM keeps local build paths in its debug symbols. Strip only the staged copy.
-for binary in Contents/MacOS/testrelay Contents/Helpers/DesktopProbe.app/Contents/MacOS/DesktopProbe; do
+for binary in Contents/MacOS/MacBuildTools Contents/Helpers/DesktopProbe.app/Contents/MacOS/DesktopProbe; do
   codesign --remove-signature "$app/$binary"
   strip -S -x "$app/$binary"
 done
@@ -47,7 +47,7 @@ sign=(-s -)
 kind=local-ad-hoc
 if [[ $mode == --sign ]]; then
   info="$app/Contents/Info.plist"
-  plutil -insert SUFeedURL -string https://github.com/alexcding/mac-test-relay/releases/latest/download/appcast.xml "$info"
+  plutil -insert SUFeedURL -string https://github.com/alexcding/mac-build-tools/releases/latest/download/appcast.xml "$info"
   plutil -insert SUScheduledCheckInterval -integer 3600 "$info"
   for setting in SUEnableAutomaticChecks SUAutomaticallyUpdate SUVerifyUpdateBeforeExtraction SURequireSignedFeed; do
     plutil -insert "$setting" -bool YES "$info"
@@ -72,7 +72,7 @@ fi
 for bundle in Helpers/DesktopProbe.app PlugIns/ProbeFormTests.xctest; do
   codesign -f "${sign[@]}" "$app/Contents/$bundle"
 done
-codesign -f "${sign[@]}" --entitlements Scripts/TestRelay.entitlements "$app"
+codesign -f "${sign[@]}" --entitlements Scripts/MacBuildTools.entitlements "$app"
 codesign --verify --deep --strict "$app"
 if [[ $mode == --sign ]]; then
   ditto -c -k --keepParent "$app" "$tmp/submit.zip"
@@ -90,7 +90,7 @@ fi
 hdiutil verify -quiet "$dmg"
 ditto -x -k "$zip" "$tmp/check"
 codesign --verify --deep --strict "$tmp/check/Mac Build Tools.app"
-cli="$tmp/check/Mac Build Tools.app/Contents/MacOS/testrelay"
+cli="$tmp/check/Mac Build Tools.app/Contents/MacOS/MacBuildTools"
 "$cli" --help > /dev/null
 "$tmp/check/Mac Build Tools.app/Contents/MacOS/mbt" --help > /dev/null
 "$cli" locations --help > /dev/null

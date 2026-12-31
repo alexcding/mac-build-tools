@@ -189,15 +189,15 @@ def environment(paths):
     env = installed_environment(paths.xcode)
     for key, path in (("HOME", paths.home), ("TMPDIR", paths.temp), ("XDG_CACHE_HOME", paths.cache),
                       ("CLANG_MODULE_CACHE_PATH", paths.modules), ("SWIFT_MODULECACHE_PATH", paths.modules),
-                      ("CARGO_HOME", paths.cache / "cargo"), ("TESTRELAY_ARCHIVES", paths.archives),
-                      ("TESTRELAY_EXPORTS", paths.exports)):
+                      ("CARGO_HOME", paths.cache / "cargo"), ("MBT_ARCHIVES", paths.archives),
+                      ("MBT_EXPORTS", paths.exports)):
         if path is None:
             continue
         path.mkdir(parents=True, exist_ok=True)
         env[key] = str(path)
     env["TMPDIR"] += "/"
     env["TMP"] = env["TEMP"] = env["TMPDIR"]
-    env["TESTRELAY_ROOT"] = str(paths.root)
+    env["MBT_ROOT"] = str(paths.root)
     return env
 
 
@@ -263,14 +263,14 @@ def guest_worker(job):
     import vm_setup
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     threading.Thread(target=vm_cli.watch, args=(0,), daemon=True).start()
-    command = guest_command(job, int(os.environ.get("TESTRELAY_JOBS", "2")))
+    command = guest_command(job, int(os.environ.get("MBT_JOBS", "2")))
     image = guest_image(job["ios"])
     vm_setup.configure_tart()
     root = Path.cwd().parent
     with vm_run.probe.vm_slot(True), (root / "snapshot.tar.gz").open("rb") as stream:
         with vm_run.desktop(image) as name:
             stop = threading.Event()
-            if frame := os.environ.get("TESTRELAY_FRAME"):
+            if frame := os.environ.get("MBT_FRAME"):
                 import runner_records
                 threading.Thread(target=runner_records.mirror, args=(name, Path(frame), stop), daemon=True).start()
             try:
@@ -458,9 +458,9 @@ def run_job(job, source, output, parent, cancelled, *, overrides=None, journal=N
             # With the test's own 30 minutes, this stays within the host's limit for one job.
             wait_for_vm(cancelled, record, None if local else 600)
             env = installed_environment()
-            env["TESTRELAY_JOBS"] = str(count)
+            env["MBT_JOBS"] = str(count)
             if record:
-                env["TESTRELAY_FRAME"] = str(record.frame)
+                env["MBT_FRAME"] = str(record.frame)
                 record.phase("Starting VM")
             args = [sys.executable, "-IB", str(Path(__file__).with_name("network.py")),
                     "_guest", json.dumps(job)]

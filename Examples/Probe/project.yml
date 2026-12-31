@@ -15,7 +15,7 @@ targets:
     platform: macOS
     sources: [App]
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: org.testrelay.probe
+      PRODUCT_BUNDLE_IDENTIFIER: com.alexcding.macbuildtools.probe
   DesktopProbeUITests:
     type: bundle.ui-testing
     platform: macOS
@@ -23,14 +23,14 @@ targets:
     dependencies:
       - target: DesktopProbe
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: org.testrelay.probe.tests
+      PRODUCT_BUNDLE_IDENTIFIER: com.alexcding.macbuildtools.probe.tests
       TEST_TARGET_NAME: DesktopProbe
   MobileProbe:
     type: application
     platform: iOS
     sources: [App]
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: org.testrelay.mobile-probe
+      PRODUCT_BUNDLE_IDENTIFIER: com.alexcding.macbuildtools.mobile-probe
       INFOPLIST_KEY_UILaunchScreen_Generation: YES
       INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
       TARGETED_DEVICE_FAMILY: "1,2"
@@ -41,7 +41,7 @@ targets:
     dependencies:
       - target: MobileProbe
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: org.testrelay.mobile-probe.tests
+      PRODUCT_BUNDLE_IDENTIFIER: com.alexcding.macbuildtools.mobile-probe.tests
       TEST_TARGET_NAME: MobileProbe
 schemes:
   MobileProbe:

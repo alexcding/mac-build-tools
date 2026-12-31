@@ -41,7 +41,7 @@ PROBE_SOURCES = (
 def vm_slot(low_memory):
     # Share one lock across checkouts. A queued job has no build, clone or
     # staged Xcode yet. Closing the descriptor also releases a canceled job.
-    directory = Path.home() / "Library/Caches/org.testrelay.desktop"
+    directory = Path.home() / "Library/Caches/com.alexcding.macbuildtools"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
     with os.fdopen(os.open(directory / "vm-probe.lock", flags, 0o600), "r+b") as lock:
@@ -49,14 +49,14 @@ def vm_slot(low_memory):
         try:
             fcntl.flock(lock, mode | fcntl.LOCK_NB)
         except BlockingIOError:
-            print("Waiting for another TestRelay VM probe to finish", flush=True)
+            print("Waiting for another Mac Build Tools VM probe to finish", flush=True)
             fcntl.flock(lock, mode)
         yield
 
 
 def vm_free():
     """Whether vm_slot(True) could start now."""
-    directory = Path.home() / "Library/Caches/org.testrelay.desktop"
+    directory = Path.home() / "Library/Caches/com.alexcding.macbuildtools"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with os.fdopen(os.open(directory / "vm-probe.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+b") as lock:
         try:
@@ -77,7 +77,7 @@ def build(directory):
                 probe_root() / "DesktopProbe.xcodeproj", "-scheme", "DesktopProbe",
                 "-destination", DESTINATION, "-derivedDataPath", derived,
                 "-testProductsPath", products,
-                "SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) TESTRELAY_VM_PROBE"],
+                "SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) MBT_VM_PROBE"],
                check=True)
     print(f"Built {products}", flush=True)
 
@@ -245,8 +245,8 @@ RUN_TEST = r'''
 set -eu
 test "$(/usr/sbin/sysctl -n kern.hv_vmm_present)" = 1 || exit 70
 umask 077
-mkdir /private/tmp/testrelay-probe
-cd /private/tmp/testrelay-probe
+mkdir /private/tmp/macbuildtools-probe
+cd /private/tmp/macbuildtools-probe
 /usr/bin/tar -xzf -
 if [ "$2" = shared ]; then
     export DEVELOPER_DIR="/Volumes/My Shared Files/Developer/Xcode.app/Contents/Developer"
@@ -265,7 +265,7 @@ fi
 if [ "$2" = source ]; then
     set -- test -project DesktopProbe.xcodeproj -scheme DesktopProbe \
         -derivedDataPath "$PWD/Derived" 'CODE_SIGN_IDENTITY=-' 'DEVELOPMENT_TEAM=' \
-        'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) TESTRELAY_VM_PROBE'
+        'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) MBT_VM_PROBE'
 else
     set -- test-without-building -testProductsPath "$PWD/DesktopProbe.xctestproducts"
 fi
@@ -275,7 +275,7 @@ fi
 '''
 
 
-def receive_result(name, directory, *, result=RESULT, source="/private/tmp/testrelay-probe"):
+def receive_result(name, directory, *, result=RESULT, source="/private/tmp/macbuildtools-probe"):
     # Recreate only ordinary result files in a fresh folder. Never unpack a
     # guest-provided symlink, device, absolute path or parent traversal.
     with tempfile.TemporaryFile() as stream:
@@ -354,7 +354,7 @@ def main():
     choice.add_argument("--measure", action="store_true",
                         help="Measure two blank virtual Macs with a shared disk (macOS 27+)")
     choice.add_argument("--base", help="Stopped local macOS Tart base with a logged-in test desktop")
-    choice.add_argument("--image", type=Path, help="Stopped Tart VM folder in the TestRelay library")
+    choice.add_argument("--image", type=Path, help="Stopped Tart VM folder in the Mac Build Tools library")
     parser.add_argument("--window", action="store_true",
                         help="Show the disposable Mac in Tart while the UI test runs")
     toolchain = parser.add_mutually_exclusive_group()

@@ -68,7 +68,7 @@ def pack_products(stream, products):
            env=dict(os.environ, COPYFILE_DISABLE="1"), check=True, timeout=180)
 
 
-ROOT = "/private/tmp/testrelay-tests"
+ROOT = "/private/tmp/macbuildtools-tests"
 RESULT = "Tests.xcresult"
 ARCHIVE = ROOT + ".tar.gz"
 
@@ -96,12 +96,12 @@ mkdir "$folder"
 cd "$folder"
 /usr/bin/tar -xzf "$root.tar.gz"
 /bin/rm "$root.tar.gz"
-export TESTRELAY_VM=1
-export TESTRELAY_TEST_RESULTS="$root/Tests.xcresult"
+export MBT_VM=1
+export MBT_TEST_RESULTS="$root/Tests.xcresult"
 if [ -n "$version" ]; then
     cd "$root"
     set -- /usr/bin/xcodebuild test-without-building -testProductsPath "$folder" \
-        -resultBundlePath "$TESTRELAY_TEST_RESULTS" -parallel-testing-enabled NO "$@"
+        -resultBundlePath "$MBT_TEST_RESULTS" -parallel-testing-enabled NO "$@"
 fi
 code=0
 "$@" </dev/null 2>&1 || code=$?
@@ -149,7 +149,7 @@ def run_guest(name, stream, command, version, timeout, *, result_dir=None):
         raise ValueError("Could not recover the guest test exit status.")
     if summary[1:]:
         if result_dir is None:
-            results = Path.home() / "Library/Logs/TestRelay/Tests"
+            results = Path.home() / "Library/Logs/MacBuildTools/Tests"
             results.mkdir(mode=0o700, parents=True, exist_ok=True)
             out = Path(tempfile.mkdtemp(dir=results, prefix="run-"))
         else:

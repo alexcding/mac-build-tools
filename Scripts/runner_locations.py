@@ -61,7 +61,7 @@ def configure(base, options):
         "checkouts": "Session/SourcePackages", "packages": "Session/PackageCache",
         "cache": "Session/Caches", "home": "Session/home", "temp": "Session/tmp",
         "staging": "Session/Install", "archives": "Session/Archives", "exports": "Session/Exports",
-        "results": Path.home() / "Library/Developer/TestRelay/Results", "xcode": "System selection",
+        "results": Path.home() / "Library/Developer/MacBuildTools/Results", "xcode": "System selection",
     }
     for key in KEYS:
         setting = values[key] if key in values else f"default ({defaults[key]})"
@@ -76,7 +76,7 @@ def result_parent(base, explicit):
     value = read(base).get("results")
     if value is not None and value != REMOVED:
         return directory("results", value)
-    return Path.home() / "Library/Developer/TestRelay/Results"
+    return Path.home() / "Library/Developer/MacBuildTools/Results"
 
 
 def host_settings(folder):
@@ -188,7 +188,7 @@ class Layout:
             "COMPILATION_CACHE_CAS_PATH": self.compilation,
             "SDK_STAT_CACHE_DIR": self.derived,
             "INDEX_DATA_STORE_DIR": self.derived / "Index.noindex/DataStore",
-            "TESTRELAY_ARCHIVES": self.archives,
-            "TESTRELAY_EXPORTS": self.exports,
+            "MBT_ARCHIVES": self.archives,
+            "MBT_EXPORTS": self.exports,
         }
         return {key: value for key, value in settings.items() if value is not None}

@@ -93,10 +93,10 @@ class GuestUITests(unittest.TestCase):
             guest_ui.validate(action, args)
 
 
-@unittest.skipUnless(os.environ.get("TESTRELAY_TEST_VM_CLI"), "Requires a prepared disposable Mac")
+@unittest.skipUnless(os.environ.get("MBT_TEST_VM_CLI"), "Requires a prepared disposable Mac")
 class LiveDesktopTests(unittest.TestCase):
     def test_mcp_controls_a_real_window_only_in_the_guest(self):
-        cli = Path(os.environ["TESTRELAY_TEST_VM_CLI"])
+        cli = Path(os.environ["MBT_TEST_VM_CLI"])
         self.assertTrue(cli.is_absolute() and cli.is_file())
         repo = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as root:
@@ -129,8 +129,8 @@ class LiveDesktopTests(unittest.TestCase):
                                         clientInfo=dict(name="test", version="1")))
                 self.assertFalse(json.loads(call("desktop_status")["text"])["active"])
                 field, button = json.loads(shell("""
-                    test "$TESTRELAY_VM" = 1
-                    /usr/bin/swiftc -parse-as-library -D TESTRELAY_UNIT_TESTS Probe.swift GuestForm.swift -o Form
+                    test "$MBT_VM" = 1
+                    /usr/bin/swiftc -parse-as-library -D MBT_UNIT_TESTS Probe.swift GuestForm.swift -o Form
                     /usr/bin/nohup ./Form >form.log 2>&1 </dev/null &
                     for i in $(seq 1 120); do
                         if test -s points.json; then cat points.json; exit; fi

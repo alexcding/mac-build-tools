@@ -80,6 +80,7 @@ def main(argv):
     status = commands.add_parser("status", help="Check installed tools and template without starting a VM.")
     status.add_argument("--require-ready", action="store_true", help="Exit with an error when setup is incomplete.")
     status.add_argument("--image", type=Path, help="Check a specific template.")
+    commands.add_parser("folder", help="Show or choose where VM images are kept.").add_argument("folder", type=Path, nargs="?")
     commands.add_parser("images", help="List the VM images on this Mac.")
     commands.add_parser("add-image", help="Clone a shut-down Tart VM folder into the image list.").add_argument("folder", type=Path)
     commands.add_parser("use-image", help="Use an image for macOS tests.").add_argument("name")
@@ -107,10 +108,14 @@ def main(argv):
         argv = argv[2:]
     args = parser.parse_args(argv)
     if args.action == "status":
-        state = vm_setup.status(args.image or vm_setup.selected_image())
+        state = vm_setup.status(args.image)
         print(json.dumps(state))
         if args.require_ready and not (state["supported"] and state["tart"] and state["templateBytes"]):
             raise ValueError(state["issue"] or "Install Tart and the read-only template before running VM tests.")
+        return 0
+    if args.action == "folder":
+        chosen = vm_setup.choose_library(args.folder) if args.folder else vm_setup.library()
+        print(chosen or "No folder is chosen for VM images.")
         return 0
     if args.action == "images":
         print(json.dumps(vm_setup.images()))
@@ -128,7 +133,7 @@ def main(argv):
             from . import vm_agent
         else:
             import vm_agent
-        return vm_agent.serve(args.root, args.image or vm_setup.selected_image(), args.window)
+        return vm_agent.serve(args.root, args.image, args.window)
     if args.action != "run":
         install(args)
         return 0

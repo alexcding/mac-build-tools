@@ -264,10 +264,11 @@ def main():
                         help="On a new import, remove CI and unrelated toolchains in a private guest and run a Mac UI test")
     parser.add_argument("--compact", nargs="?", const="fast", choices=COMPRESSION_FORMATS,
                         help="With --ui-only, compress and test the base. Choose fast (default) or small (slower boot).")
+    parser.add_argument("--folder", type=Path, required=True, help="The folder that keeps your VM images")
     args = parser.parse_args()
     if platform.system() != "Darwin" or platform.machine() != "arm64" or int(platform.mac_ver()[0].split(".")[0]) < 27:
         parser.error("This image requires an Apple silicon Mac with macOS 27 or newer.")
-    library = Path.home() / "Documents/TestRelay/VMs"
+    library = args.folder.expanduser().absolute()
     destination = library_image(library)
     if args.compact and not args.ui_only:
         parser.error("--compact requires --ui-only on a new installation.")

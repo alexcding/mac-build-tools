@@ -254,7 +254,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = org.testrelay.probe;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alexcding.macbuildtools.probe;
 				SDKROOT = macosx;
 			};
 			name = Debug;
@@ -269,7 +269,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = org.testrelay.probe.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alexcding.macbuildtools.probe.tests;
 				SDKROOT = macosx;
 				TEST_TARGET_NAME = DesktopProbe;
 			};
@@ -284,7 +284,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "org.testrelay.mobile-probe.tests";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.alexcding.macbuildtools.mobile-probe.tests";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = MobileProbe;
@@ -301,7 +301,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = org.testrelay.probe.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alexcding.macbuildtools.probe.tests;
 				SDKROOT = macosx;
 				TEST_TARGET_NAME = DesktopProbe;
 			};
@@ -318,7 +318,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "org.testrelay.mobile-probe";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.alexcding.macbuildtools.mobile-probe";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -333,7 +333,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = org.testrelay.probe;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alexcding.macbuildtools.probe;
 				SDKROOT = macosx;
 			};
 			name = Release;
@@ -413,7 +413,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "org.testrelay.mobile-probe.tests";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.alexcding.macbuildtools.mobile-probe.tests";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = MobileProbe;
@@ -490,7 +490,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "org.testrelay.mobile-probe";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.alexcding.macbuildtools.mobile-probe";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};

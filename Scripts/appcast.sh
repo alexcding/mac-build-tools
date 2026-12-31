@@ -29,7 +29,7 @@ cat > "$feed" <<XML
       <sparkle:version>$build</sparkle:version>
       <sparkle:shortVersionString>$version</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>$minimum</sparkle:minimumSystemVersion>
-      <enclosure url="https://github.com/alexcding/mac-test-relay/releases/download/v$version/$archive"
+      <enclosure url="https://github.com/alexcding/mac-build-tools/releases/download/v$version/$archive"
         length="$size" type="application/octet-stream" sparkle:edSignature="$signature"/>
     </item>
   </channel>

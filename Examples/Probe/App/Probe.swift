@@ -63,16 +63,16 @@ final class ProbeForm: NSView {
     }
 }
 
-#if !TESTRELAY_UNIT_TESTS
+#if !MBT_UNIT_TESTS
 @main
 @MainActor
 struct Probe {
     static func main() throws {
         let app = NSApplication.shared
         let panel = ProbeForm(frame: NSRect(x: 0, y: 0, width: 440, height: 238))
-        if CommandLine.arguments.contains("--testrelay-offscreen") {
+        if CommandLine.arguments.contains("--mbt-offscreen") {
             app.setActivationPolicy(.prohibited)
-            guard let path = ProcessInfo.processInfo.environment["TESTRELAY_FRAME"] else { exit(2) }
+            guard let path = ProcessInfo.processInfo.environment["MBT_FRAME"] else { exit(2) }
             do { try panel.serve(at: URL(fileURLWithPath: path)) }
             catch {
                 FileHandle.standardError.write(Data("DesktopProbe: \(error)\n".utf8))
@@ -82,7 +82,7 @@ struct Probe {
         }
         // In the background trial the app must own a real NSWindow from the
         // start, but must never activate itself or fall back to a host screen.
-        if let target = ProcessInfo.processInfo.environment["TESTRELAY_DISPLAY_ID"] {
+        if let target = ProcessInfo.processInfo.environment["MBT_DISPLAY_ID"] {
             app.setActivationPolicy(.accessory)
             guard let id = UInt32(target), id != 0, id != CGMainDisplayID(),
                   CGDisplayIsActive(id) != 0, CGDisplayIsInMirrorSet(id) == 0,
@@ -92,7 +92,7 @@ struct Probe {
             let window = NSWindow(contentRect: panel.bounds, styleMask: [.titled, .closable],
                                   backing: .buffered, defer: false, screen: screen)
             window.isReleasedWhenClosed = false
-            window.title = "TestRelay Desktop Probe"
+            window.title = "Mac Build Tools Desktop Probe"
             window.contentView = panel
             let size = window.frame.size
             let origin = CGPoint(x: screen.visibleFrame.midX - size.width / 2,
@@ -113,7 +113,7 @@ struct Probe {
         let window = NSWindow(contentRect: panel.bounds, styleMask: [.titled, .closable, .miniaturizable],
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.title = "TestRelay Desktop Probe"
+        window.title = "Mac Build Tools Desktop Probe"
         window.contentView = panel
         window.center()
         let observer = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window,

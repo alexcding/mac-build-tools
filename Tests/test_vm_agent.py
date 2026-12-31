@@ -32,7 +32,7 @@ class AgentTests(unittest.TestCase):
 
     def test_no_host_tools_or_untrusted_paths_ever_reach_the_runner(self):
         with patch.object(self.vm, "start") as start:
-            for name, args in [("testrelay_run", {"argv": ["echo"]}), ("desktop_run", {}),
+            for name, args in [("mbt_run", {"argv": ["echo"]}), ("desktop_run", {}),
                                ("desktop_run", {"argv": ["echo"], "image": "/evil"}),
                                ("desktop_run", {"argv": [True]}), ("desktop_run", {"argv": ["a\0b"]}),
                                ("desktop_status", {"root": "/other"}), ("desktop_discard", [])]:

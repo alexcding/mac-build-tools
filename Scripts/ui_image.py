@@ -151,7 +151,7 @@ sp.run(['/bin/zsh', '-lc', 'set -e; git --version; /usr/bin/xcrun --find clang; 
 
 def profile(name, action):
     if action not in ("prepare", "verify") or not re.fullmatch(r"mc-probe-[0-9a-f]{32}", name):
-        raise ValueError("Expected a disposable TestRelay guest")
+        raise ValueError("Expected a disposable Mac Build Tools guest")
     subprocess.run([probe.TART, "exec", "-i", name, "/usr/bin/python3", "-I", "-", action],
                    input=GUEST_PROFILE.encode(), check=True, timeout=480)
 

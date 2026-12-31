@@ -1,4 +1,4 @@
-"""Disk Utility helpers for a compressed TestRelay base (macOS 27+)."""
+"""Disk Utility helpers for a compressed Mac Build Tools base (macOS 27+)."""
 
 import contextlib
 import fcntl
@@ -68,7 +68,7 @@ def mounted_disk(archive, *, writable=False):
     types = [p.get("content-hint") for p in info.get("Partitions", [])]
     if (info.get("Image Format") not in ("ULFO", "ULMO") or
             types != ["GUID_partition_scheme", "Apple_APFS", "Apple_APFS_Container", "Apple_APFS_Volume"]):
-        raise ValueError("Expected a TestRelay compressed base with one APFS volume.")
+        raise ValueError("Expected a Mac Build Tools compressed base with one APFS volume.")
     with private_volume(archive, shadow=writable) as mount:
         disk = mount / "disk.img"
         with image.regular(disk) as stream:
@@ -122,7 +122,7 @@ def compress(folder, *, encoding="ULFO"):
     with tempfile.TemporaryDirectory(dir=folder.parent) as work:
         scratch = Path(work) / "packing.asif"
         diskutil("image", "create", "blank", "--format", "ASIF", "--fs", "APFS",
-                 "--size", str(capacity), "--volumeName", "TestRelay Base", scratch)
+                 "--size", str(capacity), "--volumeName", "Mac Build Tools Base", scratch)
         with private_volume(scratch, creating=True) as volume:
             length, digest = stage_disk(folder, volume / "disk.img")
         if length != size:

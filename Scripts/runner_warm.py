@@ -103,7 +103,8 @@ def strays(project):
 class Warm:
     def __init__(self, folder, xcode=None):
         self.folder, self.state = folder, folder / "state.json"
-        self.tools = toolchain(xcode)
+        # What was built names its folder in full, so folders that were moved begin afresh.
+        self.tools = (tools := toolchain(xcode)) and tools + " " + str(folder)
         self.failed = 0
         self.downloads = folder.parent / "Downloads.noindex"
 

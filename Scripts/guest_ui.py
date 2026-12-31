@@ -108,7 +108,7 @@ def bounded(args, data, *, limit, timeout):
 
 def perform(vm, action, arguments):
     request = json.dumps(dict(action=action, **arguments)).encode()
-    result = bounded([probe.TART, "exec", "-i", vm, "/usr/bin/env", "TESTRELAY_VM=1",
+    result = bounded([probe.TART, "exec", "-i", vm, "/usr/bin/env", "MBT_VM=1",
                       runner.ROOT + "/desktop/GuestDesktop"], request, limit=4 << 20, timeout=30)
     if len(result.stdout) > 4 << 20:
         return "Invalid guest screenshot.", True

@@ -29,11 +29,42 @@ REQUIRED_FREE = 135_000_000_000
 
 
 def tools():
-    return Path.home() / "Library/Application Support/TestRelay/Tools"
+    return Path.home() / "Library/Application Support/MacBuildTools/Tools"
+
+
+def folder_file():
+    return tools().parent / "vm-folder"
+
+
+def library():
+    """Where the person keeps VM images. Nothing is assumed: None until they choose, and while it is gone."""
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        folder = Path(folder_file().read_text().strip("\n"))
+        if folder.is_absolute() and folder.is_dir():
+            return folder
+    return None
+
+
+def choose_library(folder):
+    folder = Path(folder).expanduser().resolve()
+    if not folder.is_dir() or not os.access(folder, os.W_OK | os.X_OK):
+        raise ValueError("Choose a folder you can write to for VM images.")
+    save(folder_file(), str(folder))
+    return folder
 
 
 def default_image():
-    return image.library_image(Path.home() / "Documents/TestRelay/VMs")
+    folder = library()
+    if folder is None:
+        raise ValueError("Choose a folder for VM images first, in Tart VM or with: mbt vm folder FOLDER")
+    return image.library_image(folder)
+
+
+def save(file, text):
+    file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=file.parent, delete=False) as out:
+        out.write(text)
+    os.replace(out.name, file)
 
 
 def choice_file():
@@ -53,22 +84,19 @@ def selected_image():
 
 
 def named_image(name):
-    library = default_image().parent
+    folder = default_image().parent
     if name not in (item["name"] for item in images()):
-        raise ValueError(f"No image named {name} in {library}.")
-    return library / name
+        raise ValueError(f"No image named {name} in {folder}.")
+    return folder / name
 
 
 def select_image(name):
-    folder = named_image(name)
-    file = choice_file()
-    file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", dir=file.parent, delete=False) as out:
-        out.write(folder.name)
-    os.replace(out.name, file)
+    save(choice_file(), named_image(name).name)
 
 
 def images():
+    if library() is None:
+        return []
     default, chosen = default_image(), selected_image()
     names = other_templates(default)
     with contextlib.suppress(OSError, ValueError):
@@ -91,14 +119,14 @@ def images():
 
 def add_image(source):
     """Clone a shut-down Tart Mac into the library, read-only. APFS shares its storage with the original."""
-    library = default_image().parent
+    kept = default_image().parent
     source = Path(os.path.abspath(source))
     name = source.name.removesuffix(".nosync")
     if source.is_symlink() or not source.is_dir():
         raise ValueError("Choose the folder of a Tart VM.")
     if not name or name.startswith(".") or not name.isprintable() or len(name) > 80:
         raise ValueError("Rename the VM folder first. Use a short, plain name.")
-    target = library / (name + ".nosync")
+    target = kept / (name + ".nosync")
     if os.path.lexists(target):
         raise FileExistsError(f"An image named {name} is already in the list.")
     if any(os.path.lexists(source / part) for part in ("state.vzvmsave", "overlay.asif")):
@@ -107,8 +135,7 @@ def add_image(source):
         metadata = image.regular(source / "config.json")
     except FileNotFoundError:
         raise ValueError("Choose the folder of a Tart VM. It contains config.json, nvram.bin and a disk.") from None
-    library.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with metadata, tempfile.TemporaryDirectory(dir=library, prefix=".adding-") as tmp:
+    with metadata, tempfile.TemporaryDirectory(dir=kept, prefix=".adding-") as tmp:
         try:
             # Tart holds a write lock on this file while the VM runs.
             fcntl.lockf(metadata, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -229,15 +256,20 @@ def other_templates(default):
     return sorted(names, key=str.casefold)
 
 
-def status(folder):
+def status(folder=None):
+    """Of one image, or with none given of the one chosen for macOS tests."""
+    if folder is None and library() is not None:
+        folder = selected_image()
     tool = tart_path()
     supported = (platform.system() == "Darwin" and platform.machine() == "arm64" and
                  int(platform.mac_ver()[0].split(".")[0]) >= 27)
     state = dict(version=1, supported=supported, tart=str(tool) if tool else None,
-                 template=str(folder), templateBytes=0, tartBytes=TART_BYTES,
+                 template=str(folder) if folder else None, folder=str(library() or "") or None, templateBytes=0, tartBytes=TART_BYTES,
                  downloadBytes=TEMPLATE_BYTES, requiredFreeBytes=REQUIRED_FREE,
-                 downloadPercent=download_percent(), issue=None, otherTemplates=other_templates(folder),
+                 downloadPercent=download_percent(), issue=None, otherTemplates=other_templates(folder) if folder else [],
                  canInstallRuntime=False, iosRuntimeBytes=0, agentDesktop=True)
+    if folder is None:
+        return state
     try:
         folder.lstat()
     except FileNotFoundError:
@@ -278,7 +310,6 @@ def install_template(progress=None):
     if not status(folder)["supported"]:
         raise ValueError("The Xcode 27.3 template requires Apple silicon and macOS 27 or later.")
     configure_tart()
-    folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if shutil.disk_usage(folder.parent).free < REQUIRED_FREE:
         raise ValueError("Allow 135 GB of temporary space for download and compression.")
     image.pull(folder.parent, folder, ui_only=True, compact="fast", progress=progress)

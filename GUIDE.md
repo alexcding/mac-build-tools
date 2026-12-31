@@ -69,7 +69,7 @@ Use macOS 14 or later, Swift 6 and an APFS volume. From this checkout run
 
 ```sh
 swift build -c release
-tool="$(swift build -c release --show-bin-path)/testrelay"
+tool="$(swift build -c release --show-bin-path)/MacBuildTools"
 "$tool" doctor
 "$tool" run -- sh -ec 'whoami; echo scratch > README.md; cat README.md'
 head -1 README.md
@@ -117,8 +117,8 @@ for details.
 Select a project folder in **Command**, or run the CLI from that folder.
 The app inherits its launch environment. A Finder launch can have a different
 PATH from Terminal. Common Homebrew and user tool paths are added. Mac Build Tools
-does not run your login scripts. The child receives `TESTRELAY_ROOT` and
-`TESTRELAY_APPLICATIONS`, a colon-separated list of app directories.
+does not run your login scripts. The child receives `MBT_ROOT` and
+`MBT_APPLICATIONS`, a colon-separated list of app directories.
 macOS Launch Services can still select an already running app.
 
 Only the selected developer files are copied by default. Include additional
@@ -141,8 +141,8 @@ copy. Deleting the workspace cannot undo changes to those resources.
 The CLI returns the child's exit status. Normal exit, command failure and
 handled termination remove the session folder. A crash, forced kill or
 detached service can leave files behind. Session directories have names
-like `testrelay-<UUID>` under the system temporary directory. Menu records
-under `~/Library/Caches/org.testrelay.desktop/Active` contain job metadata.
+like `macbuildtools-<UUID>` under the system temporary directory. Menu records
+under `~/Library/Caches/com.alexcding.macbuildtools/Active` contain job metadata.
 The menu shows a published frame or up to four workspace filenames.
 
 Keep the source and temporary folder on the same APFS volume. The project
@@ -154,14 +154,14 @@ profile and allows writes outside the project copy.
 
 ## Offscreen tests for your own AppKit views
 
-Add this Swift package's **TestRelayKit** library to a macOS test executable.
+Add this Swift package's **MacBuildToolsKit** library to a macOS test executable.
 Create an unattached view with a nonzero frame on the main actor. Give buttons
 an explicit target and action. For a field at (73, 118) and button at (342, 118)
 measured from the top left in points, the test can use
 
 ```swift
 import AppKit
-import TestRelayKit
+import MacBuildToolsKit
 
 @MainActor
 func exercise(_ panel: NSView) throws {
@@ -176,14 +176,14 @@ func exercise(_ panel: NSView) throws {
 
 Build the test executable first, then use `mbt run -- /absolute/path/to/test`.
 Assert your own application state after each action. See
-[the runnable example](Sources/testrelay/OffscreenDemo.swift). The helper
+[the runnable example](Sources/MacBuildTools/OffscreenDemo.swift). The helper
 hit-tests the view, edits an enabled plain text field and invokes buttons
 through AppKit. It never posts system mouse or keyboard events. It does not
 simulate hardware, input methods, arbitrary custom controls, menus or OS dialogs.
 Your own event handlers can still perform external actions.
 
 `snapshot()` returns a PNG. `publish()` replaces the workspace's last frame
-when `TESTRELAY_FRAME` is set. Dashboard and menu previews read this file
+when `MBT_FRAME` is set. Dashboard and menu previews read this file
 (up to 8 MiB). The frame disappears with the workspace.
 
 ## Watch an AppKit unit test
@@ -203,7 +203,7 @@ repeats the test. Closing the viewer removes the workspace. A full Xcode
 installation must be selected. The command keeps the viewer open for inspection.
 
 For your own AppKit unit tests, use the [sample XCTest](Examples/Probe/UnitTests/ProbeFormTests.swift)
-as a guide. Import TestRelayKit in your test target, call `publish()` after
+as a guide. Import MacBuildToolsKit in your test target, call `publish()` after
 each visible change, and run the trusted, compiled test bundle from the
 desktop’s Shell. A headless test must keep its views detached. Mac Build Tools
 cannot redirect windows or system input from arbitrary tests. For tests that
@@ -242,7 +242,7 @@ desktop zoom an individual tool.
 - **Isolated Mac** opens a separate guest window. Only the guest can provide
   its Simulator, apps and desktop. See below.
 - **Automation** shows the latest image from a test launched through Shell.
-  Call `OffscreenView.publish()` or atomically replace `$TESTRELAY_FRAME`
+  Call `OffscreenView.publish()` or atomically replace `$MBT_FRAME`
   with a PNG up to 8 MiB. The first frame opens the pane. Click **Run demo**
   in an empty Automation window to see the built-in test.
 
@@ -266,7 +266,7 @@ service or an additional account on your Mac.
 
 You can use your own trusted, shut-down [Tart VM](https://github.com/openai/tart).
 Install Xcode, an iOS runtime and your projects inside it first. Put the VM
-folder under `~/Documents/TestRelay/VMs/` or select it in place.
+folder in your VM folder (`mbt vm folder` shows it) or select it in place.
 
 Alternatively, on Apple silicon with macOS 27 or later, the optional script
 below fetches the [Cirrus Labs Xcode 27.3 image](https://github.com/cirruslabs/macos-image-templates/pkgs/container/macos-golden-gate-xcode).
@@ -278,14 +278,14 @@ and production secrets out of this guest.
 **The download is 70.27 GB.** Allow about 87.24 GB for the unpacked base plus
 room for session writes. The downloader uses a private temporary Tart home
 on the same volume. It checks the pinned manifest, config, NVRAM and all
-uncompressed disk layers before publishing the read-only base in Documents.
+uncompressed disk layers before publishing the read-only base in the folder you name.
 It will never overwrite an existing folder.
 
 For a **new compressed UI-test base**, run
 
 ```sh
-Scripts/prepare_image.py --download --ui-only --compact
-Scripts/prepare_image.py --verify-local
+Scripts/prepare_image.py --folder "$(mbt vm folder)" --download --ui-only --compact
+Scripts/prepare_image.py --folder "$(mbt vm folder)" --verify-local
 ```
 
 `--ui-only` still needs the full download and temporary disk space on first
@@ -331,8 +331,8 @@ Closing the session ejects its volume and discards the writes. A compressed
 folder can be used with Mac Build Tools or `vm_probe.py --image`. For a
 standalone Tart disk, omit `--compact`.
 
-For the full, unmodified image, use `Scripts/prepare_image.py --download`
-and check it offline with `Scripts/prepare_image.py --verify`.
+For the full, unmodified image, add `--folder FOLDER` to `Scripts/prepare_image.py --download`
+and check it offline with `Scripts/prepare_image.py --verify --folder FOLDER`.
 
 For an image customized after installation, `--verify-local` checks
 `local-checksums.json` when present. The receipt records the original image
@@ -353,7 +353,7 @@ simulator layer. Foreign Tart stacks and suspended bases are unsupported.
 
 ```sh
 mbt display --isolated
-mbt display --isolated --base "$HOME/Documents/TestRelay/VMs/readonly.nosync"
+mbt display --isolated --base "$(mbt vm folder)/readonly.nosync"
 ```
 
 The second command boots directly from a private copy. The `--simulator`
@@ -431,7 +431,7 @@ shared edge for the pointer to cross. macOS can still see the display.
 Mac Build Tools checks the layout and streams only the DesktopProbe process.
 Closing the viewer releases the display and deletes the workspace.
 
-DesktopProbe.app reads `TESTRELAY_DISPLAY_ID` before showing its window
+DesktopProbe.app reads `MBT_DISPLAY_ID` before showing its window
 and avoids activation. Mac Build Tools edits its text field and presses its
 button through Accessibility. The automated checks stop if the foreground
 app changes or the pointer leaves the original displays. They report if
@@ -493,12 +493,12 @@ The browser is built into the viewer and uses no Finder windows.
   the shell. Files last for the desktop session.
 
 The managed test app starts in the project folder. The shell and app receive the same
-`TESTRELAY_PROJECT`, `HOME` and `TMPDIR`. To generate fixtures from any
+`MBT_PROJECT`, `HOME` and `TMPDIR`. To generate fixtures from any
 folder, run
 
 ```sh
-mkdir -p "$TESTRELAY_PROJECT/fixtures"
-printf 'Hello\n' > "$TESTRELAY_PROJECT/fixtures/greeting.txt"
+mkdir -p "$MBT_PROJECT/fixtures"
+printf 'Hello\n' > "$MBT_PROJECT/fixtures/greeting.txt"
 ```
 
 Use trusted scripts only. The write filter applies to the app, imports and
@@ -514,16 +514,17 @@ to stay running. Check what is installed before choosing a download.
 ```sh
 mbt vm status
 mbt vm install-tart
+mbt vm folder ~/VMs
 mbt vm install-template
 mbt vm status --require-ready
 ```
 
 Each install is optional. A standard Tart installation or an existing template
 can be reused. The Tart installer verifies the pinned archive and signature
-and puts the app under `~/Library/Application Support/TestRelay/Tools`.
+and puts the app under `~/Library/Application Support/MacBuildTools/Tools`.
 Template preparation requires Xcode, macOS 27 on Apple silicon, about 135 GB
 free and a 70.27 GB download. It creates the compact, read-only image at
-`~/Documents/TestRelay/VMs/readonly.nosync`. Older installations using
+`readonly.nosync` in your VM folder. Older installations using
 `Xcode-27.3.nosync` are recognized. It never replaces an existing image.
 
 From a trusted Git project's root, run one command per guest.
@@ -531,7 +532,7 @@ From a trusted Git project's root, run one command per guest.
 ```sh
 mbt vm run -- swift test
 mbt vm run --window -- /bin/zsh -fc \
-  'xcodebuild test -scheme Demo -destination platform=macOS -parallel-testing-enabled NO -resultBundlePath "$TESTRELAY_TEST_RESULTS"'
+  'xcodebuild test -scheme Demo -destination platform=macOS -parallel-testing-enabled NO -resultBundlePath "$MBT_TEST_RESULTS"'
 ```
 
 The test sees tracked files and non-ignored new files, including local changes.
@@ -560,7 +561,7 @@ The default is headless. There are no shared folders, clipboard or network
 connection. The command runs from the copied project root and its exit status goes back to the
 caller. Use `--timeout 1800` for a longer command or `--memory-gib 8` to
 change guest memory for one job (4–16 GiB). Mac Build Tools copies a
-`$TESTRELAY_TEST_RESULTS` bundle back to `~/Library/Logs/TestRelay/Tests/`
+`$MBT_TEST_RESULTS` bundle back to `~/Library/Logs/MacBuildTools/Tests/`
 and removes the guest, including on failure. An export run with `--products`
 must report at least one passing test in the result bundle. It never retries
 on the host.
@@ -581,7 +582,7 @@ the setup VM. Avoid downloading a runtime through the host's Xcode if the
 host must stay unchanged. Even a download with an export path can register
 the runtime on the downloading Mac.
 
-Both ways create `~/Documents/TestRelay/VMs/iOS.nosync`. The compressed
+Both ways create `iOS.nosync` in your VM folder. The compressed
 base and Xcode use APFS clones. iOS 27.3 adds about 9.2 GB on disk. Neither
 command overwrites an existing template. Each launch clones the runtime
 layer and NVRAM into a new session. Choose **iOS** in **Isolated Mac** to
@@ -589,10 +590,10 @@ use Finder and the guest keyboard and mouse. To run an offline project
 directly, use its own scheme and a destination available in the guest.
 
 ```sh
-ios="$HOME/Documents/TestRelay/VMs/iOS.nosync"
+ios="$(mbt vm folder)/iOS.nosync"
 mbt vm status --image "$ios" --require-ready
 mbt vm run --image "$ios" --timeout 1800 -- /bin/zsh -fc \
-  'xcodebuild test -scheme Demo -destination "platform=iOS Simulator,name=iPhone 18 Pro" -parallel-testing-enabled NO -resultBundlePath "$TESTRELAY_TEST_RESULTS"'
+  'xcodebuild test -scheme Demo -destination "platform=iOS Simulator,name=iPhone 18 Pro" -parallel-testing-enabled NO -resultBundlePath "$MBT_TEST_RESULTS"'
 ```
 
 Use `--window` before `--` to watch the guest. For a local build, export
@@ -664,7 +665,7 @@ build as the host. Finish Xcode setup in the guest and shut it down. Replace
 ```sh
 Scripts/vm_probe.py --base my-test-mac
 # Or use an image folder from the library in a temporary Tart home
-Scripts/vm_probe.py --image "$HOME/Documents/TestRelay/VMs/readonly.nosync" --low-memory
+Scripts/vm_probe.py --image "$(mbt vm folder)/readonly.nosync" --low-memory
 ```
 
 To build and test the sample entirely inside the offline guest, add
@@ -781,8 +782,8 @@ implementation and has no runtime dependency on these projects.
 
 Configure a trusted MCP client with the executable and arguments
 `["mcp", "--root", "/absolute/path/to/project"]`. Available tools are
-`testrelay_status`, `testrelay_run` (an `argv` array) and
-`testrelay_demo`. The server returns the last 64 KiB of output.
+`mbt_status`, `mbt_run` (an `argv` array) and
+`mbt_demo`. The server returns the last 64 KiB of output.
 
 The previous worker protocol is retained for explicit legacy CLI use only.
 There is no default worker account. The dashboard and MCP server never select
@@ -796,7 +797,7 @@ swift test
 python3 -B -m unittest discover -s Tests -p 'test_*.py'
 Tests/smoke.sh
 app="$(Scripts/package.sh | tail -1)"
-TESTRELAY_TEST_PLUGINS="$app/Contents/PlugIns" swift test
+MBT_TEST_PLUGINS="$app/Contents/PlugIns" swift test
 ```
 
 To verify the agent tools against a real AppKit form, prepare the Mac
@@ -804,7 +805,7 @@ template and run this opt-in check. It creates a temporary Git project,
 starts a headless guest and confirms the submitted text stays in that guest.
 
 ```sh
-TESTRELAY_TEST_VM_CLI="$app/Contents/MacOS/testrelay" \
+MBT_TEST_VM_CLI="$app/Contents/MacOS/MacBuildTools" \
   python3 -B -m unittest Tests.test_guest_ui.LiveDesktopTests
 ```
 
@@ -813,7 +814,7 @@ It copies the sample MobileProbe project, builds it in a fresh offline Mac,
 runs its UI test there and validates the exported Xcode result bundle.
 
 ```sh
-TESTRELAY_TEST_IOS_CLI="$app/Contents/MacOS/testrelay" \
+MBT_TEST_IOS_CLI="$app/Contents/MacOS/MacBuildTools" \
   python3 -B -m unittest Tests.test_vm_cli.LiveMobileTests
 ```
 
@@ -829,7 +830,8 @@ Check for Updates…** to check now. **Automatically Check for Updates** and
 **Automatically Install Updates** in the same menu turn this off. CLI commands
 never start the updater.
 
-TestRelay 0.3.0 and earlier builds need a one-time manual upgrade. Local builds
+Versions before 0.3.1 need a one-time manual upgrade. Version 0.3.6 moves the settings, pairings, results and
+caches of earlier versions to their new names when it first opens. VM images stay where they are. Local builds
 offer **View Releases…** and do not check for updates.
 
 ## Package a release

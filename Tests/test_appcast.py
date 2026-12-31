@@ -28,7 +28,7 @@ class AppcastTests(unittest.TestCase):
             item = ET.parse(feed).find("channel/item")
             self.assertEqual(item.findtext(SPARKLE + "version"), "42")
             asset = item.find("enclosure")
-            self.assertEqual(asset.get("url"), "https://github.com/alexcding/mac-test-relay/releases/download/v1.2.3/" + archive.name)
+            self.assertEqual(asset.get("url"), "https://github.com/alexcding/mac-build-tools/releases/download/v1.2.3/" + archive.name)
             self.assertEqual(int(asset.get("length")), archive.stat().st_size)
             verify = [SIGNER, "--ed-key-file", key, "--verify"]
             subprocess.run(verify + [feed], check=True)

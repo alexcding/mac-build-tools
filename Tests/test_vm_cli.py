@@ -24,6 +24,8 @@ class VMSetupTests(unittest.TestCase):
         tools = patch.object(vm_setup, "tart_path", return_value=None)
         tools.start()
         self.addCleanup(tools.stop)
+        (self.root / "Kept images").mkdir(parents=True)
+        vm_setup.choose_library(self.root / "Kept images")
         self.folder = vm_setup.default_image()
 
     def image(self):
@@ -39,12 +41,32 @@ class VMSetupTests(unittest.TestCase):
         status = json.loads(out.getvalue())
         self.assertEqual(status["templateBytes"], 0)
         self.assertIsNone(status["tart"])
-        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertEqual(status["folder"], str(self.root / "Kept images"))
+        self.assertEqual(list((self.root / "Kept images").iterdir()), [])
         run.assert_not_called()
+
+    def test_no_folder_is_assumed_for_images(self):
+        for gone in (vm_setup.folder_file().unlink, lambda: vm_setup.save(vm_setup.folder_file(), str(self.root / "unplugged"))):
+            gone()
+            self.assertIsNone(vm_setup.library())
+            self.assertEqual(vm_setup.images(), [])
+            state = vm_setup.status()
+            self.assertEqual((state["folder"], state["template"], state["templateBytes"], state["otherTemplates"]), (None, None, 0, []))
+            for ask in (vm_setup.selected_image, vm_setup.install_template, lambda: vm_setup.add_image(self.root / "a")):
+                with self.assertRaisesRegex(ValueError, "Choose a folder for VM images first"):
+                    ask()
+        self.assertFalse((self.root / "unplugged").exists())
+        self.assertFalse((self.root / "Documents").exists())
+        with self.assertRaises(ValueError):
+            vm_setup.choose_library(self.root / "unplugged")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(vm_cli.main(["folder", str(self.root / "Kept images")]), 0)
+        self.assertEqual(out.getvalue().strip(), str(self.root / "Kept images"))
+        self.assertEqual(vm_setup.library(), self.root / "Kept images")
 
     def test_progress_only_comes_from_the_active_installer(self):
         folder = vm_setup.tools().parent
-        folder.mkdir(parents=True)
+        folder.mkdir(parents=True, exist_ok=True)
         lock = folder / "setup.lock"
         lock.write_bytes(b"unrelated\n30%\n48%\ninvalid 501%\n")
         self.assertIsNone(vm_setup.download_percent())
@@ -236,21 +258,23 @@ class VMRunTests(unittest.TestCase):
 
     def test_bridge_reports_only_completed_guest_runs(self):
         with patch.object(vm_cli.threading, "Thread"), patch.object(vm_run, "run", return_value=65) as run, \
+                patch.object(vm_setup, "selected_image", return_value=Path("/vm")), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             code = vm_cli.main(["_worker", "3", "run", "--report", "--", "/bin/zsh", "-fc", "swift test"])
         self.assertEqual(code, 0)
         self.assertEqual(run.call_args.args[1], ["/bin/zsh", "-fc", "swift test"])
         self.assertEqual(output.getvalue().strip(), "65")
         with patch.object(vm_cli.threading, "Thread"), patch.object(vm_run, "run", side_effect=RuntimeError("no guest")), \
+                patch.object(vm_setup, "selected_image", return_value=Path("/vm")), \
                 contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaisesRegex(RuntimeError, "no guest"):
             vm_cli.main(["_worker", "3", "run", "--report", "--", "false"])
         self.assertEqual(output.getvalue(), "")
 
 
-@unittest.skipUnless(os.environ.get("TESTRELAY_TEST_IOS_CLI"), "Requires the prepared iOS template")
+@unittest.skipUnless(os.environ.get("MBT_TEST_IOS_CLI"), "Requires the prepared iOS template")
 class LiveMobileTests(unittest.TestCase):
     def test_build_and_test_mobile_probe_entirely_in_the_guest(self):
-        cli = Path(os.environ["TESTRELAY_TEST_IOS_CLI"])
+        cli = Path(os.environ["MBT_TEST_IOS_CLI"])
         self.assertTrue(cli.is_absolute() and cli.is_file())
         image = vm_setup.default_image().with_name("iOS.nosync")
         sample = Path(__file__).resolve().parents[1] / "Examples/Probe"
@@ -265,11 +289,11 @@ class LiveMobileTests(unittest.TestCase):
             # test host never builds, resolves a device or launches an app.
             command = '''
                 set -eu
-                test "$TESTRELAY_VM" = 1
+                test "$MBT_VM" = 1
                 test "$(/usr/sbin/sysctl -n kern.hv_vmm_present)" = 1
                 /usr/bin/xcodebuild test -project DesktopProbe.xcodeproj -scheme MobileProbe \
                     -destination "platform=iOS Simulator,name=iPhone 18 Pro" -parallel-testing-enabled NO \
-                    -derivedDataPath "$PWD/GuestBuild" -resultBundlePath "$TESTRELAY_TEST_RESULTS"
+                    -derivedDataPath "$PWD/GuestBuild" -resultBundlePath "$MBT_TEST_RESULTS"
             '''
             run = subprocess.run([cli, "vm", "run", "--image", image, "--timeout", "1800",
                                   "--report", "--", "/bin/zsh", "-fc", command], cwd=root, text=True,

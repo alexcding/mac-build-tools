@@ -47,7 +47,7 @@ test "$(id -u)" != 0
 umask 077
 cd "$1/worktree"
 shift
-export TESTRELAY_VM=1
+export MBT_VM=1
 {
     code=0
     "$@" </dev/null 2>&1 || code=$?
@@ -58,6 +58,7 @@ export TESTRELAY_VM=1
 
 class Desktop:
     def __init__(self, root, folder, window):
+        # With none named, the one chosen for macOS tests is looked up when it is first used.
         self.root, self.folder, self.window = root, folder, window
         self.name = None
         self.expires = None
@@ -71,6 +72,7 @@ class Desktop:
         self.session.close()
 
     def start(self):
+        self.folder = self.folder or setup.selected_image()
         setup.configure_tart()
         setup.inspect_image(self.folder)
         with contextlib.ExitStack() as boot:
@@ -85,7 +87,7 @@ class Desktop:
 
     def call(self, tool, args):
         if tool == "desktop_status" and not args:
-            return json.dumps(dict(template=self.folder.name, active=bool(self.name),
+            return json.dumps(dict(template=self.folder.name if self.folder else None, active=bool(self.name),
                                    session=self.name, window=self.window, offline=True)), False
         if tool == "desktop_discard" and not args:
             self.discard()
@@ -136,7 +138,7 @@ def response(desktop, request):
     elif method == "initialize":
         version = params.get("protocolVersion")
         reply["result"] = {"protocolVersion": version if version in VERSIONS else VERSIONS[-1],
-                           "serverInfo": {"name": "TestRelay VM", "version": "0.3.0"},
+                           "serverInfo": {"name": "Mac Build Tools VM", "version": "0.3.0"},
                            "capabilities": {"tools": {"listChanged": False}}}
     elif method == "ping":
         reply["result"] = {}

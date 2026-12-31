@@ -5,5 +5,5 @@
   {"action":"click", "x":341, "y":148},
   {"action":"wait", "milliseconds":350},
   {"action":"expect", "x":77, "y":215, "value":"Received Hello"},
-  {"action":"run", "value":"grep -qx Hello \"$TESTRELAY_PROJECT/fixtures/greeting.txt\""}
+  {"action":"run", "value":"grep -qx Hello \"$MBT_PROJECT/fixtures/greeting.txt\""}
 ]

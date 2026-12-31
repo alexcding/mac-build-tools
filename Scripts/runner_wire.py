@@ -14,7 +14,7 @@ import subprocess as sp
 import tempfile
 import time
 
-BASE = Path.home() / "Library/Application Support/TestRelay/Network"
+BASE = Path.home() / "Library/Application Support/MacBuildTools/Network"
 VERSION = 1
 HEADER = 16384
 
@@ -63,7 +63,7 @@ def receive(sock):
         raise ValueError("Invalid message size.")
     message = json.loads(read(sock, length))
     if not isinstance(message, dict) or message.get("version") != VERSION:
-        raise ValueError("Unsupported TestRelay version.")
+        raise ValueError("Unsupported Mac Build Tools version.")
     return message
 
 
@@ -94,7 +94,7 @@ def server_identity(folder):
         with tempfile.TemporaryDirectory(dir=folder) as stage:
             key, public = Path(stage) / "key", Path(stage) / "public"
             sp.run(["/usr/bin/openssl", "req", "-newkey", "rsa:3072", "-x509", "-nodes", "-days", "3650",
-                    "-subj", "/CN=TestRelay", "-keyout", key, "-out", public],
+                    "-subj", "/CN=MacBuildTools", "-keyout", key, "-out", public],
                    check=True, timeout=20, capture_output=True, env={"PATH": "/usr/bin:/bin"})
             public.write_bytes(public.read_bytes() + key.read_bytes())
             public.chmod(0o600)

@@ -288,13 +288,13 @@ class PrepareImageTests(unittest.TestCase):
             image.verify(self.dest)
 
     def test_ui_option_refuses_existing_library_before_downloading(self):
-        with patch.object(Path, "home", return_value=self.cache.parent), \
-                patch.object(image.platform, "mac_ver", return_value=("27.3", (), "")), \
+        library = self.cache.parent / "VMs"
+        with patch.object(image.platform, "mac_ver", return_value=("27.3", (), "")), \
                 patch.object(image.platform, "system", return_value="Darwin"), \
                 patch.object(image.platform, "machine", return_value="arm64"), \
-                patch.object(sys, "argv", ["prepare_image", "--download", "--ui-only"]), \
+                patch.object(sys, "argv", ["prepare_image", "--download", "--ui-only", "--folder", str(library)]), \
                 patch.object(sys, "stderr", io.StringIO()) as errors, patch.object(image, "pull") as pull:
-            (Path.home() / "Documents/TestRelay/VMs" / image.NAME).mkdir(parents=True)
+            (library / image.NAME).mkdir(parents=True)
             with self.assertRaises(SystemExit) as failure:
                 image.main()
             self.assertEqual(failure.exception.code, 2)

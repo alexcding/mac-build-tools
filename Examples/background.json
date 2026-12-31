@@ -1,7 +1,7 @@
 [
   {"action":"click", "x":90, "y":129},
-  {"action":"text", "value":"TestRelay background"},
+  {"action":"text", "value":"Mac Build Tools background"},
   {"action":"click", "x":80, "y":176},
   {"action":"wait", "milliseconds":300},
-  {"action":"expect", "x":80, "y":224, "value":"TestRelay background"}
+  {"action":"expect", "x":80, "y":224, "value":"Mac Build Tools background"}
 ]

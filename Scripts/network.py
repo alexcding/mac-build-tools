@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -IB
-"""Run Xcode tests locally or on a paired TestRelay host."""
+"""Run Xcode tests locally or on a paired Mac Build Tools host."""
 import contextlib
 import argparse
 import fcntl

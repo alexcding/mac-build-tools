@@ -9,8 +9,8 @@ final class ProbeFormTests: XCTestCase {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let form = ProbeForm(frame: NSRect(x: 0, y: 0, width: 440, height: 238))
         let view = try OffscreenView(form)
-        let phrase = "testrelay"
-        let watching = ProcessInfo.processInfo.environment["TESTRELAY_FRAME"] != nil
+        let phrase = "macbuildtools"
+        let watching = ProcessInfo.processInfo.environment["MBT_FRAME"] != nil
         func show(_ delay: TimeInterval) throws {
             try view.publish()
             if watching { Thread.sleep(forTimeInterval: delay) }

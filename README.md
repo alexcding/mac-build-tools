@@ -1,6 +1,6 @@
 # Mac Build Tools
 
-The sidebar lists your Macs. Each has the same tabs: **Projects** to run and test, **Build Cache** to reuse Swift packages across Git worktrees, and **Tart VM** for disposable tests. The bundled CLI is `mbt`. Existing `testrelay` commands still work.
+The sidebar lists your Macs. Each has the same tabs: **Projects** to run and test, **Build Cache** to reuse Swift packages across Git worktrees, and **Tart VM** for disposable tests. The bundled CLI is `mbt`.
 
 Run Xcode tests on a spare Mac while you keep working. The spare Mac handles
 the build, Simulator windows and UI automation. Your terminal gets the test
@@ -118,17 +118,16 @@ this Mac. **Add Mac** in the sidebar adds another Mac from an invitation.
 | Tart VM | A disposable offline Mac with its own desktop | Apple silicon, macOS 27 and a prepared template |
 
 The unified CLI requires 0.3.1 or newer. In 0.3.1 `--environment` is called `--engine`, which still works. For
-[0.3.0](https://github.com/alexcding/mac-test-relay/blob/v0.3.0/NETWORK-RUNNER.md),
+[0.3.0](https://github.com/alexcding/mac-build-tools/blob/v0.3.0/NETWORK-RUNNER.md),
 use the original network commands.
 
 ## Get started
 
 ### 1. Install Mac Build Tools
 
-Download the DMG from the [latest release](https://github.com/alexcding/mac-test-relay/releases/latest)
+Download the DMG from the [latest release](https://github.com/alexcding/mac-build-tools/releases/latest)
 on an Apple silicon Mac with macOS 14 or later, and drag **Mac Build Tools** to Applications. To run tests on a
-spare Mac, install it on both. Updates arrive through **Mac Build Tools → Check for Updates…**. If you still
-have the old TestRelay app, delete it.
+spare Mac, install it on both. Updates arrive through **Mac Build Tools → Check for Updates…**.
 
 Install Xcode 16 or later on the spare Mac. The sending Mac needs Git
 and Xcode Command Line Tools.
@@ -138,8 +137,8 @@ and Xcode Command Line Tools.
 Use macOS 14 or later, an APFS volume and Xcode 16 or later with Swift 6.
 
 ```sh
-git clone https://github.com/alexcding/mac-test-relay.git
-cd mac-test-relay
+git clone https://github.com/alexcding/mac-build-tools.git
+cd mac-build-tools
 Scripts/package.sh
 ```
 
@@ -154,11 +153,13 @@ your home directory under **This Mac** and use **Test Isolation** to
 verify the disposable folders and clones. See [Disposable Locations](GUIDE.md#disposable-locations).
 Tart discards the whole VM and receives no additional local folders.
 
-**Tart VM → VM images** lists the images on this Mac. Choose one and
+**Tart VM** first asks where to keep VM images, and uses no folder until you choose one. Pick one on this Mac’s own disk,
+as each image can take 90 GB or more. `mbt vm folder FOLDER` does the same.
+**VM images** then lists what is there. Choose one and
 press play to run a private copy right on the page. The first run also saves a picture of its
 desktop, shown until the next one. While it runs, **Full Screen** and **Stop** are on the
 right. Stopping deletes that copy. One VM runs at a time, so tests in a VM wait until you stop it.
-**Add** clones a shut-down Tart Mac from this disk into `~/Documents/TestRelay/VMs` and leaves the
+**Add** clones a shut-down Tart Mac from this disk into your VM folder and leaves the
 original as it is. The image needs Xcode, automatic login and the Tart Guest Agent.
 Choose **Use for macOS Tests** to run macOS tests in it. iOS tests use the prepared iOS image.
 
@@ -213,7 +214,7 @@ mbt test --host mini --environment tart --project Demo.xcworkspace --scheme Demo
 
 The snapshot includes tracked edits and unignored new files. Check for
 secrets before sending it. Results go to
-`~/Library/Developer/TestRelay/Results/` on the sending Mac.
+`~/Library/Developer/MacBuildTools/Results/` on the sending Mac.
 
 ## What gets cleaned up
 

@@ -26,7 +26,7 @@ struct GuestDesktop {
     static func checkGuest() throws {
         var virtual: Int32 = 0
         var size = MemoryLayout.size(ofValue: virtual)
-        guard geteuid() != 0, ProcessInfo.processInfo.environment["TESTRELAY_VM"] == "1",
+        guard geteuid() != 0, ProcessInfo.processInfo.environment["MBT_VM"] == "1",
               sysctlbyname("kern.hv_vmm_present", &virtual, &size, nil, 0) == 0, virtual == 1 else {
             throw DesktopError("This helper requires a disposable guest.")
         }

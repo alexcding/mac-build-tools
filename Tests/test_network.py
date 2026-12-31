@@ -109,7 +109,7 @@ class SessionTests(unittest.TestCase):
         args = jobs.guest_command(dict(PHONE, plan="UI checks"))
         self.assertIn("platform=iOS Simulator,name=iPhone 18 Pro,OS=27.3", args)
         self.assertIn("UI checks", args)
-        self.assertIn("/private/tmp/testrelay-tests/Tests.xcresult", args)
+        self.assertIn("/private/tmp/macbuildtools-tests/Tests.xcresult", args)
         with self.assertRaises(ValueError):
             jobs.guest_command(dict(PHONE, ios="Phone,id=other"))
 
@@ -516,7 +516,7 @@ class LocationTests(unittest.TestCase):
             args = jobs.xcode_arguments(MAC, layout)
             for key in ("HOME", "TMPDIR", "TMP", "TEMP", "XDG_CACHE_HOME", "CARGO_HOME",
                         "CLANG_MODULE_CACHE_PATH", "SWIFT_MODULECACHE_PATH",
-                        "TESTRELAY_EXPORTS", "TESTRELAY_ARCHIVES"):
+                        "MBT_EXPORTS", "MBT_ARCHIVES"):
                 self.assertTrue(Path(env[key]).is_relative_to(layout.root))
                 self.assertTrue(Path(env[key]).is_dir())
             for key in ("SYMROOT", "OBJROOT", "DSTROOT", "CCHROOT", "CACHE_ROOT", "SDK_STAT_CACHE_DIR",
@@ -595,13 +595,13 @@ class LocationTests(unittest.TestCase):
                           "--archives", "removed", "--exports", "removed", "--xcode", "removed"])
             settings = jobs.locations.host_settings(base / "Local")
             self.assertEqual(settings, {"archives": None, "exports": None})
-            self.assertEqual(jobs.locations.result_parent(base, None), Path.home() / "Library/Developer/TestRelay/Results")
+            self.assertEqual(jobs.locations.result_parent(base, None), Path.home() / "Library/Developer/MacBuildTools/Results")
             with jobs.locations.session(self.root, settings, self.journal) as layout:
                 env = jobs.environment(layout)
                 for key in ("HOME", "TMPDIR"):
                     self.assertTrue(Path(env[key]).is_relative_to(layout.root))
                 self.assertTrue(layout.derived.is_relative_to(layout.root))
-                for key in ("TESTRELAY_ARCHIVES", "TESTRELAY_EXPORTS"):
+                for key in ("MBT_ARCHIVES", "MBT_EXPORTS"):
                     self.assertNotIn(key, env)
                     self.assertNotIn(key, layout.settings())
                 self.assertFalse((layout.root / "Archives").exists())
@@ -618,7 +618,7 @@ class LocationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 jobs.validate(dict(MAC, **{key: str(self.keep)}))
 
-    @unittest.skipUnless(os.environ.get("TESTRELAY_TEST_XCODE_PATHS"), "Requires full Xcode")
+    @unittest.skipUnless(os.environ.get("MBT_TEST_XCODE_PATHS"), "Requires full Xcode")
     def test_xcode_resolves_build_settings_for_both_storage_modes(self):
         base = Path(__file__).resolve().parents[1]
         job = dict(MAC, project="Examples/Probe/DesktopProbe.xcodeproj", scheme="DesktopProbe")

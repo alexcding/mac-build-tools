@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 repo="$PWD"
 swift build -c release
-tool="$(swift build -c release --show-bin-path)/testrelay"
+tool="$(swift build -c release --show-bin-path)/MacBuildTools"
 test_dir="$(mktemp -d)"
 trap 'rm -rf "$test_dir"' EXIT
 mkdir "$test_dir/source"
@@ -80,13 +80,13 @@ echo 'PASS UI jobs refuse the current user'
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"testrelay_run","arguments":{"argv":["sh","-c","echo agent > link && cat link"]}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mbt_run","arguments":{"argv":["sh","-c","echo agent > link && cat link"]}}}
 JSON
 python3 - "$test_dir/mcp" <<'PY'
 import json,sys
 init,tools,run = [json.loads(line) for line in open(sys.argv[1])]
-assert init["result"]["serverInfo"]["name"] == "TestRelay"
-assert {t["name"] for t in tools["result"]["tools"]} == {"testrelay_run", "testrelay_status", "testrelay_demo"}
+assert init["result"]["serverInfo"]["name"] == "Mac Build Tools"
+assert {t["name"] for t in tools["result"]["tools"]} == {"mbt_run", "mbt_status", "mbt_demo"}
 assert not run["result"]["isError"] and "agent" in run["result"]["content"][0]["text"]
 PY
 test "$(cat link)" = original
@@ -94,7 +94,7 @@ echo 'PASS stdio agent protocol and command execution'
 
 python3 - "$tool" <<'PY'
 import json, pathlib, subprocess, sys, time
-directory = pathlib.Path.home() / "Library/Caches/org.testrelay.desktop/Active"
+directory = pathlib.Path.home() / "Library/Caches/com.alexcding.macbuildtools/Active"
 runs = [subprocess.Popen([sys.argv[1], "run", "--", "sleep", "2"]) for _ in range(2)]
 def entries():
     records = []
@@ -145,16 +145,16 @@ grep -q 'inside your home' "$test_dir/invalid"
     test "$CARGO_HOME" = "$HOME/.cargo"
     test "$CFFIXED_USER_HOME" = "$HOME"
     test "$XDG_CONFIG_HOME" = "$HOME/.config"
-    test "$TESTRELAY_FRAME" = "$TESTRELAY_ROOT/frame.png"
+    test "$MBT_FRAME" = "$MBT_ROOT/frame.png"
     touch "$HOME/Applications/temporary" "$CARGO_HOME/test-file"
-    echo "$TESTRELAY_ROOT"
+    echo "$MBT_ROOT"
 ' > "$test_dir/profile"
 test ! -e "$(cat "$test_dir/profile")"
 echo 'PASS disposable developer profile and extra path validation'
 
 python3 - "$tool" <<'PY'
 import json, pathlib, subprocess, sys, time, urllib.parse
-directory = pathlib.Path.home() / "Library/Caches/org.testrelay.desktop/Active"
+directory = pathlib.Path.home() / "Library/Caches/com.alexcding.macbuildtools/Active"
 with subprocess.Popen([sys.argv[1], "demo"], stderr=subprocess.PIPE) as proc:
     root = None
     images = set()

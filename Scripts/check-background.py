@@ -21,7 +21,7 @@ def build():
     sp.run(["xcodebuild", "build-for-testing", "-quiet", "-project",
             "Examples/Probe/DesktopProbe.xcodeproj", "-scheme", "DesktopProbe",
             "-destination", DESTINATION, "-derivedDataPath", derived,
-            "SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) TESTRELAY_BACKGROUND_PROBE"],
+            "SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) MBT_BACKGROUND_PROBE"],
            cwd=ROOT, check=True)
     products = derived / "Build/Products"
     version = sp.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-version"], text=True).strip()
@@ -31,7 +31,7 @@ def build():
 def observe(run, pid, viewer):
     settings = plistlib.loads(run.read_bytes())
     test = settings["DesktopProbeUITests"]
-    test["EnvironmentVariables"]["TESTRELAY_OBSERVE_PID"] = str(pid)
+    test["EnvironmentVariables"]["MBT_OBSERVE_PID"] = str(pid)
     test["PreferredScreenCaptureFormat"] = "screenshots"
     # The substituted __TESTROOT__ must still resolve to the products folder.
     with tempfile.NamedTemporaryFile(dir=run.parent, suffix=".xctestrun") as config, \
@@ -65,17 +65,17 @@ def observe(run, pid, viewer):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path, nargs="?", default=Path("/Users/Shared/Mac Build Tools.app"))
-    tool = parser.parse_args().app.resolve() / "Contents/MacOS/testrelay"
+    tool = parser.parse_args().app.resolve() / "Contents/MacOS/MacBuildTools"
     if not tool.is_file():
         parser.error("Pass the Mac Build Tools.app path printed by Scripts/package.sh.")
     run = build()
     with sp.Popen([tool, "display", "--background", "--virtual-display", "--check"], stdin=sp.PIPE,
-                  stderr=sp.PIPE, env=dict(os.environ, TESTRELAY_TEST_OBSERVER="1")) as viewer:
+                  stderr=sp.PIPE, env=dict(os.environ, MBT_TEST_OBSERVER="1")) as viewer:
         try:
             observed = False
             for line in viewer.stderr:
                 print(line.decode(errors="replace").rstrip(), flush=True)
-                if line.startswith(b"testrelay: Observer ready "):
+                if line.startswith(b"mbt: Observer ready "):
                     observe(run, int(line.split()[-1]), viewer)
                     viewer.stdin.write(b"\x01")
                     viewer.stdin.flush()

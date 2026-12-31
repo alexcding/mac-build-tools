@@ -37,7 +37,7 @@
         id<MCMode> mode = [(id<MCMode>)[NSClassFromString(@"CGVirtualDisplayMode") alloc]
                             initWithWidth:width height:height refreshRate:60.0];
         if (!descriptor || !mode || !settings) return nil;
-        [descriptor setName:@"TestRelay"];
+        [descriptor setName:@"Mac Build Tools"];
         [descriptor setVendorID:0x4d43];
         [descriptor setProductID:0x1001];
         [descriptor setSerialNum:(arc4random() | 1)];

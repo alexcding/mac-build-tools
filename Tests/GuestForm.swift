@@ -4,7 +4,7 @@ import AppKit
 @main @MainActor
 struct GuestForm {
     static func main() throws {
-        guard ProcessInfo.processInfo.environment["TESTRELAY_VM"] == "1" else { exit(3) }
+        guard ProcessInfo.processInfo.environment["MBT_VM"] == "1" else { exit(3) }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let menu = NSMenu()
@@ -18,7 +18,7 @@ struct GuestForm {
         form.phrase.stringValue = "Replace me"
         let window = NSWindow(contentRect: form.bounds, styleMask: [.titled, .closable],
                               backing: .buffered, defer: false)
-        window.title = "TestRelay guest input check"
+        window.title = "Mac Build Tools guest input check"
         window.contentView = form
         window.center()
         window.makeKeyAndOrderFront(nil)
