@@ -19,37 +19,22 @@ struct TartStatus: Decodable {
 struct TartSetup: View {
     @Binding var status: TartStatus?
     @ObservedObject var installer: Console
-    @State private var operation = ""
+    /// What the installer is doing. The page keeps it, so a check outlives this view.
+    @Binding var operation: String
     @State private var confirm = false
     @State private var error = ""
     let locked: Bool
 
+    /// A check and a finished setup need no words.
+    private var quiet: Bool {
+        if !error.isEmpty { return false }
+        if status == nil && (!installer.running || operation == "status") { return true }
+        return status?.ready == true && status?.canInstallRuntime == false && (!installer.running || operation == "status")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                if installer.running {
-                    ProgressView().controlSize(.small)
-                    Text(operation == "status" ? "Checking setup…" : "Setting up \(component)…")
-                    Spacer()
-                    if operation != "status" { Button("Cancel") { installer.cancel() } }
-                } else {
-                    Image(systemName: status?.ready == true ? "checkmark.circle.fill" : "info.circle")
-                        .foregroundStyle(status?.ready == true ? Color.green : .secondary)
-                    Text(status?.subtitle ?? "Tart setup unavailable")
-                    Spacer()
-                    if let status, status.supported {
-                        if status.tart == nil || (!status.ready && status.issue == nil) || status.canInstallRuntime {
-                            Button("Install \(component)…") { confirm = true }.disabled(locked)
-                        }
-                    }
-                    Button { execute("status") } label: { Image(systemName: "arrow.clockwise") }
-                        .help("Refresh setup")
-                }
-            }.font(.callout)
-            if !error.isEmpty || status?.issue != nil {
-                Text(error.isEmpty ? status?.issue ?? "" : error)
-                    .font(.callout).foregroundStyle(.red).lineLimit(3).textSelection(.enabled)
-            }
+            if !quiet { row.padding(.vertical, 12) }
         }
         .task { if !installer.running && toolURL.lastPathComponent == "testrelay" { execute("status") } }
         .onChange(of: installer.running) {
@@ -71,6 +56,35 @@ struct TartSetup: View {
         }
     }
 
+    private var row: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                if installer.running && operation != "status" {
+                    ProgressView().controlSize(.small)
+                    Text("Setting up \(component)…")
+                    Spacer()
+                    Button("Cancel") { installer.cancel() }
+                } else {
+                    Image(systemName: status?.ready == true ? "checkmark.circle.fill" : "info.circle")
+                        .foregroundStyle(status?.ready == true ? Color.green : .secondary)
+                    Text(status?.subtitle ?? "Tart setup unavailable")
+                    Spacer()
+                    if let status, status.supported {
+                        if status.tart == nil || (!status.ready && status.issue == nil) || status.canInstallRuntime {
+                            Button("Install \(component)") { confirm = true }.disabled(locked)
+                        }
+                    }
+                    Button { execute("status") } label: { Image(systemName: "arrow.clockwise") }
+                        .help("Refresh setup")
+                }
+            }.font(.callout)
+            if !error.isEmpty || status?.issue != nil {
+                Text(error.isEmpty ? status?.issue ?? "" : error)
+                    .font(.callout).foregroundStyle(.red).lineLimit(3).textSelection(.enabled)
+            }
+        }
+    }
+
     private var installAction: String {
         status?.tart == nil ? "install-tart" : status?.ready == true ? "install-runtime" : "install-template"
     }
@@ -84,7 +98,6 @@ struct TartSetup: View {
     private func execute(_ action: String) {
         error = ""
         operation = action
-        if action == "status" { status = nil }
         installer.start(["vm", action], cwd: .temporaryDirectory)
     }
 

@@ -15,6 +15,29 @@ final class IsolatedMac: NSObject, ObservableObject, @preconcurrency VZVirtualMa
     @Published private(set) var library: URL?
     @Published private(set) var images: [GuestDisk.Image] = []
     private(set) var disk: GuestDisk?
+    private(set) var base: URL?
+    /// One screen for as long as the VM runs. A new one stays black until the guest draws again.
+    private(set) var screen: VZVirtualMachineView?
+    /// Holds the slot tests use, so only one VM runs at a time.
+    private let exclusive: Bool
+    private var slot: FileHandle?
+    static let deleted = "Session deleted."
+
+    init(exclusive: Bool = false) {
+        self.exclusive = exclusive
+        super.init()
+    }
+
+    /// The same lock as vm_slot in vm_probe.py. Nil while a test has it.
+    static func takeSlot(in folder: URL = Activity.directory.deletingLastPathComponent()) -> FileHandle? {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        let fd = open(folder.appendingPathComponent("vm-probe.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        return flock(fd, LOCK_EX | LOCK_NB) == 0 ? handle : nil
+    }
+
     private(set) var memorySize: UInt64 = 0
     private(set) var supportsSuspend = false
     private(set) var activity: Activity?
@@ -115,6 +138,14 @@ final class IsolatedMac: NSObject, ObservableObject, @preconcurrency VZVirtualMa
             message = "Virtualization is unavailable. Use the signed Mac Build Tools app on Apple silicon."
             return
         }
+        if exclusive {
+            slot = Self.takeSlot()
+            guard slot != nil else {
+                message = "A test is using the VM. Try again when it’s done."
+                return
+            }
+        }
+        self.base = base
         busy = true
         message = "Preparing private storage…"
         startup = Task {
@@ -138,6 +169,11 @@ final class IsolatedMac: NSObject, ObservableObject, @preconcurrency VZVirtualMa
                 activity = job
                 card = job.publish()
                 message = nil
+                if exclusive {
+                    let view = VZVirtualMachineView()
+                    view.virtualMachine = vm
+                    screen = view
+                }
                 machine = vm
             } catch {
                 finish(error is CancellationError ? nil : error)
@@ -245,11 +281,13 @@ final class IsolatedMac: NSObject, ObservableObject, @preconcurrency VZVirtualMa
 
     private func finish(_ error: Error?) {
         machine?.delegate = nil
+        screen?.virtualMachine = nil
+        screen = nil
         machine = nil
         activity = nil
         if let card { try? FileManager.default.removeItem(at: card) }
         card = nil
-        message = error.map { ($0 as? Failure)?.description ?? $0.localizedDescription } ?? "Session deleted."
+        message = error.map { ($0 as? Failure)?.description ?? $0.localizedDescription } ?? Self.deleted
         let storage = disk
         disk = nil
         supportsSuspend = false
@@ -271,12 +309,14 @@ final class IsolatedMac: NSObject, ObservableObject, @preconcurrency VZVirtualMa
                 }.value
                 if let result { message = result; report(result) }
                 cleanup = nil
+                slot = nil
                 busy = false
             }
             return
         }
         do { try storage?.remove() }
         catch { message = String(describing: error); report(String(describing: error)) }
+        slot = nil
         busy = false
     }
 

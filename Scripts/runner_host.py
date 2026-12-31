@@ -19,7 +19,25 @@ from functools import partial
 
 import runner_jobs as jobs
 import runner_locations as locations
+import runner_records as records
 import runner_wire as wire
+
+
+class Progress:
+    """Tells a sender that asked how its test is going. Older senders expect one reply at the end."""
+    def __init__(self, sock, wanted):
+        self.sock, self.wanted = sock, wanted
+        self.record, self.sent, self.last = None, None, 0
+
+    def tick(self):
+        now = time.monotonic()
+        if not self.wanted or now - self.last < 1:
+            return
+        update = self.record.progress() if self.record else dict(phase="Queued", now="", tests=[])
+        # An unchanged one now and then tells the sender this Mac is still there.
+        if update != self.sent or now - self.last >= 15:
+            wire.send(self.sock, progress=update)
+            self.sent, self.last = update, now
 
 
 class Host:
@@ -34,13 +52,13 @@ class Host:
             wire.prepare(self.sessions)
         journal = folder / "pending-folders.json"
         locations.cleanup(journal)
-        self.engine = "tart" if tart else "mac"
+        self.engines = {"tart" if tart else "mac"}
+        self.recorded = run is None
         self.name, self.emit = name, emit
         if tart:
             jobs.guest_image(False)
-            self.run = partial(jobs.run_job, overrides={}, journal=journal, tart=True)
-        else:
-            self.run = run or partial(jobs.run_job, overrides=settings, journal=journal)
+        self.run = run or partial(jobs.run_job, journal=journal)
+        self.overrides = settings
         self.tls, self.pin = wire.server_identity(folder)
         self.invite = None
         self.mutex = threading.RLock()
@@ -65,9 +83,44 @@ class Host:
         with self.mutex:
             clients = [{"id": key, "name": item["name"], "state": self.active.get(key, ("Ready",))[0]}
                        for key, item in self.clients.items()]
-            self.emit(dict(port=self.port, pin=self.pin, clients=clients, **extra))
+            self.emit(dict(port=self.port, pin=self.pin, clients=clients, engines=sorted(self.engines), **extra))
+
+    def share(self, engines):
+        """Change what is on without dropping pairings. A test on an engine turned off is stopped."""
+        engines = set(engines)
+        if not engines or not engines <= {"mac", "tart"}:
+            raise ValueError("Unknown environment.")
+        problem = {}
+        if "tart" in engines - self.engines:
+            try:
+                jobs.guest_image(False)
+            except (ValueError, OSError, RuntimeError, sp.SubprocessError) as error:
+                engines.discard("tart")
+                problem = {"problem": str(error)[:300]}
+        with self.mutex:
+            # With nothing left to share, keep what was on.
+            self.engines = engines or self.engines
+            for _, stop, engine in self.active.values():
+                if engine and engine not in self.engines:
+                    stop.set()
+            self.publish(**problem)
+
+    def choose(self, request):
+        """The sender may name an engine. Otherwise iOS and, when it is on, everything else goes to a VM."""
+        job, wanted = request.get("job"), request.get("engine")
+        jobs.validate(job)
+        if wanted not in (None, "mac", "tart"):
+            raise ValueError("Invalid test request.")
+        engine = wanted or ("tart" if job["ios"] or "tart" in self.engines else "mac")
+        jobs.validate_engine(job, engine)
+        if engine not in self.engines:
+            raise ValueError(f"{'Tart VM' if engine == 'tart' else 'This Mac'} is off on the host. "
+                             "Turn it on in Mac Build Tools there.")
+        return engine
 
     def command(self, action, key=None):
+        if action == "share":
+            return self.share((key or "").split(","))
         with self.mutex:
             if action == "invite":
                 secret = secrets.token_hex(32)
@@ -163,7 +216,7 @@ class Host:
                 raise ValueError("Access denied. Pair this Mac again.")
             if key in self.active or len(self.active) >= 4:
                 raise ValueError("Runner busy. Each client can submit one job at a time.")
-            self.active[key] = ("Receiving", stop)
+            self.active[key] = ("Receiving", stop, None)
             self.publish()
         try:
             yield key, lambda: stop.is_set() or self.stop.is_set()
@@ -174,23 +227,39 @@ class Host:
 
     def stage(self, key, status):
         with self.mutex:
-            self.active[key] = (status, self.active[key][1])
+            self.active[key] = (status, *self.active[key][1:])
             self.publish()
+
+    def execute(self, key, engine, job, source, output, cancelled, progress):
+        if not self.recorded:
+            return self.run(job, source, output, self.sessions, cancelled)
+        with self.mutex:
+            name = self.clients.get(key, {}).get("name", "Paired Mac")
+        with records.track(job, self.sessions, engine=engine, client=(key, name)) as record:
+            progress.record = record
+            code, log = self.run(job, source, output, self.sessions, cancelled, record=record,
+                                 tart=engine == "tart", overrides={} if engine == "tart" else self.overrides)
+            record.finish(code)
+            return code, log
 
     def submit(self, sock, request):
         with self.reserve(request) as (key, stopped):
             size, job = request.get("size"), request.get("job")
             if request.get("action") != "test" or type(size) is not int or not 0 < size <= jobs.MAX_PROJECT:
                 raise ValueError("Invalid test request.")
-            jobs.validate_engine(job, self.engine)
+            with self.mutex:
+                engine = self.choose(request)
+                self.active[key] = (*self.active[key][:2], engine)
             with tempfile.TemporaryFile(dir=self.sessions) as source, tempfile.TemporaryFile(dir=self.sessions) as output:
-                wire.send(sock, ready=True, engine=self.engine)
+                wire.send(sock, ready=True, engine=engine)
                 wire.copy_in(sock, source, size, stopped)
                 self.stage(key, "Queued")
                 deadline = time.monotonic() + 2400
+                progress = Progress(sock, request.get("progress") is True)
 
                 def cancelled():
                     # No further input is expected after the upload.
+                    progress.tick()
                     return (stopped() or time.monotonic() >= deadline or sock.pending() > 0
                             or bool(select.select([sock], [], [], 0)[0]))
 
@@ -201,13 +270,14 @@ class Host:
                     if cancelled():
                         raise InterruptedError("Cancelled.")
                     self.stage(key, "Testing")
-                    code, log = self.run(job, source, output, self.sessions, cancelled)
+                    code, log = self.execute(key, engine, job, source, output, cancelled, progress)
                 finally:
                     self.execution.release()
                 if cancelled():
                     raise InterruptedError("Cancelled.")
                 self.stage(key, "Returning results")
-                wire.send(sock, code=code, log=len(log), result=output.tell())
+                # A pass is confirmed by its result bundle, so one without it had a bundle too large to send.
+                wire.send(sock, code=code, log=len(log), result=output.tell(), large=code == 0 and not output.tell())
                 sock.sendall(log)
                 wire.copy_out(sock, output)
 

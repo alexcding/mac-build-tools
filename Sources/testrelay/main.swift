@@ -7,9 +7,9 @@ Mac Build Tools • Disposable workspaces for macOS
   mbt xcodebuild [--from MAIN_PROJECT] [--map-paths] XCODEBUILD_ARGS...
   mbt cache stats | clear
   mbt cache prepare [--automatic | --from MAIN_PROJECT] WORKTREE.xcworkspace|WORKTREE.xcodeproj
-  mbt test [--host NAME] [--engine mac|tart] --project PATH --scheme SCHEME [--plan PLAN] [--ios MODEL [--os VERSION]] [--results FOLDER]
-  mbt run --engine tart [--window] [--image FOLDER] -- COMMAND [ARG ...]
-  mbt run [--engine mac] [--copy-home RELATIVE_PATH ...] -- COMMAND [ARG ...]
+  mbt test [--host NAME] [--environment mac|tart] --project PATH --scheme SCHEME [--plan PLAN] [--ios MODEL [--os VERSION]] [--results FOLDER]
+  mbt run --environment tart [--window] [--image FOLDER] -- COMMAND [ARG ...]
+  mbt run [--environment mac] [--copy-home RELATIVE_PATH ...] -- COMMAND [ARG ...]
   mbt run --workspace-only -- COMMAND [ARG ...]
   mbt locations [--check | --reset] [--sessions FOLDER] [--derived FOLDER] [--results FOLDER] ...
   mbt hosts
@@ -117,7 +117,7 @@ func main(_ args: [String]) throws -> Int32 {
     case "run":
         guard let split = args.firstIndex(of: "--"), split + 1 < args.count else { throw Failure(usage) }
         var flags = Array(args[1..<split])
-        if flags.first == "--engine" {
+        if flags.first == "--environment" || flags.first == "--engine" {
             guard flags.count > 1 else { throw Failure(usage) }
             if flags[1] == "tart" {
                 try launchVMCommand(["run"] + Array(args.dropFirst(3)))

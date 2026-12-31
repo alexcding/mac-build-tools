@@ -99,7 +99,7 @@ struct DisposablePanel: View {
                     Button(item.label) { save(item, path: nil) }
                 }
                 if !removed.isEmpty { Divider() }
-                Button("Restore All Defaults…") { reset = true }
+                Button("Restore All Defaults") { reset = true }
             }.fixedSize().disabled(overrides.isEmpty || copying)
             Button { chooseClone() } label: { Label("Add Location…", systemImage: "plus") }
                 .disabled(copying)
@@ -138,7 +138,7 @@ struct DisposablePanel: View {
                                     custom: overrides[item.id] != nil, edit: { choose(item) },
                                     remove: { removing = item })
                                 .contextMenu {
-                                    Button("Choose…") { choose(item) }
+                                    Button("Choose") { choose(item) }
                                     if overrides[item.id] != nil { Button("Use Default") { save(item, path: nil) } }
                                     Button("Remove from List…") { removing = item }
                                 }
@@ -240,7 +240,7 @@ struct DisposablePanel: View {
             Text(path).font(.callout).lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(custom ? .primary : .secondary).textSelection(.enabled).help(path)
             Spacer(minLength: 0)
-            Button("Edit…", action: edit).controlSize(.small).accessibilityLabel("Edit " + label)
+            Button("Edit", action: edit).controlSize(.small).accessibilityLabel("Edit " + label)
             Button(action: remove) { Image(systemName: "minus.circle").foregroundStyle(.secondary) }
                 .buttonStyle(.plain).help("Remove from list").accessibilityLabel("Remove " + label)
         }.frame(height: 36).disabled(copying)

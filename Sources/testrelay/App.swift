@@ -111,10 +111,11 @@ enum RelayDestination: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .mac: "Local Mac"
+        case .mac: "This Mac"
         case .tart: "Tart VM"
         }
     }
+    var symbol: String { self == .mac ? "desktopcomputer" : "cube" }
 
     static let file = RunnerLocations.file.deletingLastPathComponent().appendingPathComponent("local-engine")
 
@@ -131,151 +132,193 @@ enum RelayDestination: String, CaseIterable {
 }
 
 struct Dashboard: View {
+    enum Page: Hashable { case cache, project(String), tests(RelayDestination), run(String), session(UUID), settings }
+
     @ObservedObject var runner = NetworkRunner()
     @ObservedObject var power = HostPower()
     @ObservedObject var cache = BuildCacheMonitor()
+    @ObservedObject var monitor = ActivityMonitor()
+    @ObservedObject var store = RunStore()
+    @ObservedObject var macs = PairedMacs()
+    @ObservedObject var library = VMImages()
+    @ObservedObject var mac = IsolatedMac(exclusive: true)
+    var openSession: (Activity) -> Void = { _ in }
     @AppStorage("showBuildCache") private var showCache = true
-    @State private var settings = false
-    @State private var confirmSharing = false
-    @State private var clients = false
+    @State var destination = RelayDestination.load()
+    @State var page: Page?
     @StateObject private var installer = Console()
     @State private var status: TartStatus?
-    @State private var problem = ""
+    @State private var operation = ""
     @State private var copying = false
-    @State var destination = RelayDestination.load()
+    @State private var window: NSWindow?
+    @State private var full = false
+    /// Full screen was entered for the VM, and ends with it.
+    @State private var fullForVM = false
 
-    private var tart: Bool { destination == .tart }
-    private var ready: Bool { !tart || (status?.ready == true && !installer.running) }
-    private var locked: Bool { runner.active || installer.running || copying }
+    /// The VM has the whole display.
+    private var alone: Bool { full && mac.busy && current == .tests(.tart) }
 
-    private func section(_ title: String, symbol: String, cache: Bool) -> some View {
-        let selected = showCache == cache
-        return Button { showCache = cache } label: {
-            HStack(spacing: 10) {
-                Image(systemName: symbol).frame(width: 18)
-                Text(title).fontWeight(selected ? .semibold : .regular)
-                Spacer()
+    static let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    private var current: Page { page ?? (showCache ? .cache : .tests(destination)) }
+    private var busy: Bool { copying || (installer.running && operation != "status") }
+
+    private func go(_ next: Page) {
+        page = next
+        switch next {
+        case .cache, .project: showCache = true
+        case .tests, .run, .session: showCache = false
+        case .settings: break
+        }
+    }
+
+    // MARK: Sidebar
+
+    private func item(_ title: String, detail: String = "", symbol: String, tint: Color? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: symbol).frame(width: 18).foregroundStyle(tint ?? (selected ? Color.accentColor : .primary))
+                Text(title).fontWeight(selected ? .semibold : .regular).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                if !detail.isEmpty { Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
             }
-            .foregroundStyle(selected ? Color.white : Color.primary)
-            .padding(.horizontal, 12).frame(height: 35)
-            .background(selected ? Color.accentColor : .clear, in: .rect(cornerRadius: 8))
+            .padding(.horizontal, 10).frame(height: 32)
+            .background(selected ? Color.primary.opacity(0.09) : .clear, in: .rect(cornerRadius: 7))
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(copying || installer.running)
-            .accessibilityAddTraits(selected ? .isSelected : [])
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func finished(_ run: TestRun) -> some View {
+        let outcome = run.outcome(alive: false)
+        let symbol = outcome == .passed ? "checkmark" : outcome == .failed ? "xmark" : "stop.fill"
+        return item(run.scheme, detail: run.started.formatted(.relative(presentation: .numeric, unitsStyle: .narrow)), symbol: symbol,
+                    tint: outcome == .passed ? .ready : outcome == .failed ? .red : .secondary,
+                    selected: current == .run(run.id)) { go(.run(run.id)) }
+            .help("\(run.summary(alive: false)), \(run.origin)")
+            .accessibilityHint(run.summary(alive: false))
+    }
+
+    private func heading(_ text: String) -> some View {
+        Text(text).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+            .padding(.leading, 10).padding(.top, 18).padding(.bottom, 2).accessibilityAddTraits(.isHeader)
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 32, height: 32)
-                Text("Mac Build Tools").font(.headline)
-            }.padding(.horizontal, 5).padding(.bottom, 19)
-            section("Build Cache", symbol: "shippingbox", cache: true)
-            section("Test Runner", symbol: "play.rectangle", cache: false)
-            Spacer()
-            if runner.active {
-                Label("Sharing " + destination.label, systemImage: "network")
-                    .foregroundStyle(.green).font(.callout).padding(8)
+        let running = store.running
+        // The VM opened here is on the Tart VM page.
+        let jobs = monitor.jobs.filter { $0.kind != .guest || $0.pid != getpid() }
+        return VStack(alignment: .leading, spacing: 2) {
+            item("Build Cache", symbol: "square.stack.3d.up", selected: current == .cache) { go(.cache) }.disabled(busy)
+            ForEach(RelayDestination.allCases, id: \.self) { place in
+                item(place.label, detail: place == .tart && mac.busy ? "Running" : runner.sharing.contains(place) ? "On" : "", symbol: place.symbol,
+                     selected: current == .tests(place)) { go(.tests(place)) }.disabled(busy)
             }
-            Divider()
-            Button { settings.toggle() } label: {
-                Label("Settings", systemImage: "gearshape").frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10).contentShape(Rectangle())
-            }.buttonStyle(.plain).help("Startup and display")
-                .popover(isPresented: $settings, arrowEdge: .trailing) { HostSettings(power: power) }
-        }.padding(12).frame(width: 192).background(.regularMaterial)
-    }
-
-    private var testRunner: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Test Runner").font(.title.bold())
-            HStack {
-                Picker("Run tests on", selection: Binding(get: { destination }, set: select)) {
-                    ForEach(RelayDestination.allCases, id: \.self) { item in
-                        Text(item.label).tag(item)
-                    }
-                }.pickerStyle(.segmented).frame(width: 320).disabled(locked)
-                .help("Local Mac runs macOS tests. Use Tart VM for iOS tests.")
-                Spacer()
-                Toggle("Remote Access", isOn: Binding(get: { runner.active }, set: { enabled in
-                    if enabled { confirmSharing = true } else { runner.stop() }
-                }))
-                .toggleStyle(.switch)
-                .disabled(runner.stopping || (!runner.active && (!ready || copying)))
-                .help("Let paired Macs send tests to the selected environment")
-            }
-            if !problem.isEmpty || !runner.problem.isEmpty {
-                Text(problem.isEmpty ? runner.problem : problem).foregroundStyle(.red).textSelection(.enabled)
-            }
-            if runner.active {
-                HStack(spacing: 8) {
-                    Circle().fill(runner.address.isEmpty || runner.stopping ? Color.orange : .green).frame(width: 8, height: 8)
-                    Text(runner.stopping ? "Stopping…" : runner.address.isEmpty ? "Starting…" : runner.address)
-                        .textSelection(.enabled)
-                    Text("Turn off Remote Access to switch.").foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Paired Macs…") { clients = true }.disabled(runner.address.isEmpty || runner.stopping)
-                }.font(.callout)
-            }
-            if tart {
-                TartSetup(status: $status, installer: installer, locked: locked)
-            } else if power.locked == true {
-                Label("Unlock this Mac to run native UI tests.", systemImage: "lock.fill").foregroundStyle(.orange)
-            }
-            Divider()
-            if tart {
-                VStack(alignment: .leading, spacing: 14) {
-                    Label("Read-only template", systemImage: "lock")
-                        .font(.headline)
-                    Text("Mac Build Tools sends the project to a fresh VM. Xcode builds and runs the tests there. The VM is deleted after the results return.")
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if let status, status.ready {
-                        LabeledContent("macOS", value: "4 CPUs · 4 GiB RAM")
-                        if status.iosRuntimeBytes > 0 {
-                            LabeledContent("iOS Simulator", value: "4 CPUs · 8 GiB RAM")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    if !running.isEmpty || !jobs.isEmpty {
+                        heading("Running")
+                        ForEach(running) { run in
+                            item(run.scheme, detail: run.place, symbol: "checklist", selected: current == .run(run.id)) { go(.run(run.id)) }
+                        }
+                        ForEach(jobs) { job in
+                            item(job.project, symbol: job.kind.icon, selected: current == .session(job.id)) { go(.session(job.id)) }
                         }
                     }
-                    Spacer()
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                DisposablePanel(copying: $copying, sharing: runner.active)
-            }
+                    if !store.finished.isEmpty {
+                        heading("Finished")
+                        LazyVStack(alignment: .leading, spacing: 2) { ForEach(store.finished) { finished($0) } }
+                    }
+                }
+            }.scrollBounceBehavior(.basedOnSize)
+            Spacer(minLength: 0)
+            item("Settings", symbol: "gearshape", selected: current == .settings) { go(.settings) }.disabled(busy)
         }
+        // Clear of the window's own buttons, which stand over the sidebar.
+        .padding(.top, 50).padding([.horizontal, .bottom], 10).frame(width: 210)
+        .background(SidebarMaterial())
+    }
+
+    // MARK: Pages
+
+    @ViewBuilder private var content: some View {
+        let sessions = monitor.jobs
+        switch current {
+        case .cache:
+            BuildCachePanel(cache: cache) { go(.project($0)) }
+        case .project(let path) where cache.projects.contains(path):
+            ProjectBranches(path: path, cache: cache) { go(.cache) }
+        case .project:
+            BuildCachePanel(cache: cache) { go(.project($0)) }
+        case .run(let id) where store.runs.contains { $0.id == id }:
+            if let run = store.runs.first(where: { $0.id == id }) { RunPage(run: run, store: store, runner: runner) { go(.tests(run.environment)) }.id(id) }
+        case .session(let id) where sessions.contains { $0.id == id }:
+            if let job = sessions.first(where: { $0.id == id }) {
+                SessionPage(job: job, monitor: monitor) { openSession(job) }.id(id)
+            }
+        case .settings:
+            HostSettings(runner: runner, power: power, macs: macs, store: store)
+        case .tests(let place):
+            tests(place)
+        case .run, .session:
+            tests(destination)
+        }
+    }
+
+    private func tests(_ place: RelayDestination) -> some View {
+        TestRunnerPanel(environment: place, runner: runner, power: power, store: store, installer: installer, library: library, mac: mac,
+                        destination: $destination, status: $status, operation: $operation, copying: $copying,
+                        alone: alone, fullScreen: { fullForVM = !full; window?.toggleFullScreen(nil) }) { go(.run($0.id)) }
+            .id(place)
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar
-            Divider()
-            Group {
-                if showCache { BuildCachePanel(cache: cache) }
-                else { testRunner }
+            if !alone {
+                sidebar
+                Divider()
             }
-            .padding(.horizontal, 24).padding(.vertical, 18)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(alone ? .black : Color.page)
         }
-        .frame(minWidth: 836, minHeight: 590)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .alert(tart ? "Share disposable Tart VMs?" : "Share this Mac’s desktop?", isPresented: $confirmSharing) {
-            Button("Cancel", role: .cancel) {}
-            Button("Start sharing") { runner.start(environment: destination) }
-        } message: {
-            Text(tart ? "Paired Macs can submit tests to offline VMs here. Each VM is deleted after testing. Closing the window keeps sharing on." : "All paired Macs can run code as you, access your files and use this desktop. Only share with trusted Macs. Closing the window keeps sharing on.")
+        // In full screen the top inset is the camera housing. Keep the VM clear of it.
+        .ignoresSafeArea(edges: alone ? [] : .top)
+        .frame(minWidth: 850, minHeight: 590)
+        .background(WindowReader { window = $0 })
+        .onAppear { store.refresh(); macs.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { if $0.object as? NSWindow === window { full = true } }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) {
+            if $0.object as? NSWindow === window { full = false; fullForVM = false }
         }
-        .sheet(isPresented: $clients) { RunnerPanel(runner: runner, environment: destination) }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-            installer.cancel()
+        .onChange(of: mac.busy) { if !mac.busy && full && fullForVM { window?.toggleFullScreen(nil) } }
+        .onReceive(Self.tick) { _ in
+            // Nothing is read for a window that is closed, minimized or covered.
+            guard let window, window.occlusionState.contains(.visible) else { return }
+            store.refresh()
+            macs.refresh()
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in installer.cancel() }
     }
+}
 
-    private func select(_ choice: RelayDestination) {
-        guard !locked else { return }
-        do {
-            try choice.save()
-            destination = choice
-            problem = ""
-        } catch { problem = error.localizedDescription }
+private struct SidebarMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        return view
     }
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
+private struct WindowReader: NSViewRepresentable {
+    let found: (NSWindow?) -> Void
+    final class Reader: NSView {
+        var found: (NSWindow?) -> Void = { _ in }
+        override func viewDidMoveToWindow() { let window = window; DispatchQueue.main.async { self.found(window) } }
+    }
+    func makeNSView(context: Context) -> Reader {
+        let view = Reader()
+        view.found = found
+        return view
+    }
+    func updateNSView(_ view: Reader, context: Context) {}
 }
 
 @MainActor
@@ -286,6 +329,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let runner = NetworkRunner()
     private let power = HostPower()
     private let cache = BuildCacheMonitor()
+    private let mac = IsolatedMac(exclusive: true)
+    private var termination: DispatchSourceSignal?
     var displayOverride: DisplayPolicy?
     var menuOnly = false
     var previewOnly = false
@@ -337,11 +382,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             updater.busy = { [weak self] in
                 guard let self else { return true }
                 return self.runner.clients.contains { $0.state != "Ready" } || self.cache.checking
-                    || Activity.current().contains { $0.suspended != true }
+                    || Activity.current().contains { $0.suspended != true } || TestRun.load().contains(where: \.alive)
             }
             updater.start()
         }
         cache.start()
+        // Quit in full, so an open VM's copy is deleted. A handler, unlike SIG_IGN, is not passed on to helpers.
+        signal(SIGTERM, { _ in })
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        // Quitting waits for the VM. From a main queue block it would hold up the tasks that stop it.
+        source.setEventHandler { RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } } }
+        source.resume()
+        termination = source
         menuBar = MenuBar(desktop: desktop, runner: runner) { [weak self] in self?.showDashboard() }
         if previewOnly {
             desktop.open(extended: extended, unitPreview: unitPreview)
@@ -360,12 +412,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func makeDashboard() -> NSWindow {
-        let view = Dashboard(runner: runner, power: power, cache: cache)
+        let view = Dashboard(runner: runner, power: power, cache: cache, monitor: menuBar?.monitor ?? ActivityMonitor(), mac: mac,
+                             openSession: { [weak self] in self?.menuBar?.windows.show($0) })
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.title = "Mac Build Tools"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.setContentSize(NSSize(width: 940, height: 700))
+        window.styleMask.insert(.fullSizeContentView)
+        window.setContentSize(NSSize(width: 1120, height: 740))
         window.isReleasedWhenClosed = false
         window.center()
         self.window = window
@@ -378,7 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let guest = desktop.guest, guest.busy else { return .terminateNow }
+        guard let guest = desktop.guest ?? (mac.busy ? mac : nil), guest.busy else { return .terminateNow }
         Task {
             await guest.stop()
             sender.reply(toApplicationShouldTerminate: true)

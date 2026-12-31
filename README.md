@@ -1,6 +1,6 @@
 # Mac Build Tools
 
-Use **Build Cache** to reuse Swift packages across Git worktrees or **Test Runner** to run disposable tests. The bundled CLI is `mbt`. Existing `testrelay` commands still work.
+Use **Build Cache** to reuse Swift packages across Git worktrees, or **This Mac** and **Tart VM** to run disposable tests. The bundled CLI is `mbt`. Existing `testrelay` commands still work.
 
 Run Xcode tests on a spare Mac while you keep working. The spare Mac handles
 the build, Simulator windows and UI automation. Your terminal gets the test
@@ -8,7 +8,7 @@ status and an `.xcresult` bundle you can open in Xcode.
 
 ### Build Cache
 
-Open **Build Cache → Add Project…** and choose a trusted Xcode project or workspace
+Open **Build Cache → Add → Add Project…** and choose a trusted Xcode project or workspace
 in your main Git checkout after Xcode has resolved its packages. Mac Build Tools prepares
 linked Git worktrees with identical shared `Package.resolved` files. Use **Prepare
 Now** before opening a new worktree in Xcode, or enable automatic checks every
@@ -16,8 +16,12 @@ Now** before opening a new worktree in Xcode, or enable automatic checks every
 
 Add a multi-project `.xcworkspace` once when building from that workspace. Xcode
 uses its shared package graph. A project opened separately has its own graph.
-**Import Folder** lists projects and workspaces with shared lockfiles in main
+**Add → Import Folder…** lists projects and workspaces with shared lockfiles in main
 Git checkouts for a one-time bulk import. Review the list before adding it.
+
+Click a project to see its worktrees as branches. Filled squares are packages
+already in place. **Why?** names the packages whose versions differ. Right-click
+a project to remove it from the list.
 
 **Build Cache → Xcode & CI** offers settings to copy into your Xcode build
 configuration. Mac Build Tools never edits the project or global Xcode preferences.
@@ -65,16 +69,23 @@ jobs keep their existing isolated storage.
 
 ### Test environments
 
-Under **Test Runner**, select **Local Mac** or **Tart VM** to set the default for local
-`mbt test` jobs. Turn on **Remote Access** to share the selected environment with
-paired Macs. Turn it off before changing environments.
+**This Mac** and **Tart VM** let your other Macs test here. Open one and turn it on.
+Both can be on, with the same pairings and one test at a time. iOS tests always use
+the VM. macOS tests use the VM too when both are on, unless the sender adds `--environment mac`.
+The last one you turned on is also the default for `mbt test` jobs started on this Mac.
+
+Tests from paired Macs, and `mbt test` runs started here, appear in the sidebar under **Running**, then
+**Finished**. Open one for its tests and failure messages. A Tart VM on this Mac also
+shows its live screen, about 20 seconds after you open the run. A paired Mac
+reports its step and tests as they run when both Macs have 0.3.2 or newer, and sends its results at the end. The last 50 runs are kept in a private folder on
+this Mac. **Settings → Pair a Mac** adds another Mac from an invitation.
 
 | Environment | Where tests run | What you need |
 | --- | --- | --- |
-| Local Mac | The signed-in desktop with temporary build folders | Installed Xcode |
+| This Mac | The signed-in desktop with temporary build folders | Installed Xcode |
 | Tart VM | A disposable offline Mac with its own desktop | Apple silicon, macOS 27 and a prepared template |
 
-The environment selector and unified CLI require 0.3.1 or newer. For
+The unified CLI requires 0.3.1 or newer. In 0.3.1 `--environment` is called `--engine`, which still works. For
 [0.3.0](https://github.com/alexcding/mac-test-relay/blob/v0.3.0/NETWORK-RUNNER.md),
 use the original network commands.
 
@@ -82,7 +93,10 @@ use the original network commands.
 
 ### 1. Install Mac Build Tools
 
-Build the preview from source using the steps below. The [previous TestRelay release](https://github.com/alexcding/mac-test-relay/releases/latest) uses the old name and CLI.
+Download the DMG from the [latest release](https://github.com/alexcding/mac-test-relay/releases/latest)
+on an Apple silicon Mac with macOS 14 or later, and drag **Mac Build Tools** to Applications. To run tests on a
+spare Mac, install it on both. Updates arrive through **Mac Build Tools → Check for Updates…**. If you still
+have the old TestRelay app, delete it.
 
 Install Xcode 16 or later on the spare Mac. The sending Mac needs Git
 and Xcode Command Line Tools.
@@ -102,11 +116,19 @@ each Mac you plan to use. The local build is ad hoc signed.
 
 ### 2. Run locally or set up a spare Mac
 
-In **Test Runner**, choose **Local Mac** or **Tart VM**. If the Tart template is missing, the
+Open **This Mac** or **Tart VM** and turn it on. If the Tart template is missing, the
 app offers a download of about 70 GB. You can add files and folders from
-your home directory under **Local Mac** and use **Test Isolation** to
+your home directory under **This Mac** and use **Test Isolation** to
 verify the disposable folders and clones. See [Disposable Locations](GUIDE.md#disposable-locations).
 Tart discards the whole VM and receives no additional local folders.
+
+**Tart VM → VM images** lists the images on this Mac. Choose one and
+press play to run a private copy right on the page. The first run also saves a picture of its
+desktop, shown until the next one. While it runs, **Full Screen** and **Stop** are on the
+right. Stopping deletes that copy. One VM runs at a time, so tests in a VM wait until you stop it.
+**Add** clones a shut-down Tart Mac from this disk into `~/Documents/TestRelay/VMs` and leaves the
+original as it is. The image needs Xcode, automatic login and the Tart Guest Agent.
+Choose **Use for macOS Tests** to run macOS tests in it. iOS tests use the prepared iOS image.
 
 Keep using your usual terminal or automation tool. Ordinary shell commands
 run wherever you launch them. Only Mac Build Tools submissions use the picker.
@@ -119,16 +141,16 @@ export PATH="/Applications/Mac Build Tools.app/Contents/MacOS:$PATH"
 mbt test --project Demo.xcodeproj --scheme DemoMac
 
 # Override the selection for one run
-mbt test --engine mac --project Demo.xcodeproj --scheme DemoMac
-mbt test --engine tart --project Demo.xcodeproj --scheme DemoMac
+mbt test --environment mac --project Demo.xcodeproj --scheme DemoMac
+mbt test --environment tart --project Demo.xcodeproj --scheme DemoMac
 ```
 
-For network use, select the environment on the spare Mac before sharing.
+For network use, turn on one or both environments on the spare Mac.
 
 Open Xcode once. For native macOS UI tests, keep the Mac signed in and
 unlocked. For iOS, select Tart VM and set up its iOS template. Turn on
-**Remote Access**, confirm **Start sharing**, then choose **Paired Macs →
-New invitation → Copy invitation**. Transfer the
+**Tests from other Macs** on **This Mac** or **Tart VM**, then choose **Settings →
+Invite a Mac → New invitation → Copy invitation**. Transfer the
 invitation privately. It expires in five minutes and works once.
 
 ### 3. Pair from your development Mac
@@ -154,7 +176,7 @@ For iOS, choose a model available inside the Tart VM.
 mbt test --host mini --project Demo.xcodeproj --scheme DemoMac
 
 # iOS Simulator
-mbt test --host mini --engine tart --project Demo.xcworkspace --scheme DemoMobile --ios "iPhone 16 Pro"
+mbt test --host mini --environment tart --project Demo.xcworkspace --scheme DemoMobile --ios "iPhone 18 Pro"
 ```
 
 The snapshot includes tracked edits and unignored new files. Check for
@@ -165,10 +187,10 @@ secrets before sending it. Results go to
 
 Each host runs one job at a time. Other clients queue. Every job gets a
 temporary project copy, home directory, DerivedData and package caches.
-iOS jobs require a disposable Tart VM. Local Mac rejects iOS jobs. The runner
+iOS jobs require a disposable Tart VM. **This Mac** rejects iOS jobs. The runner
 never creates, erases or selects a host simulator for these jobs.
 
-**Only pair trusted clients and run trusted projects.** In Local Mac mode a paired client can
+**Only pair trusted clients and run trusted projects.** When **This Mac** is on a paired client can
 run code as the signed-in user. Native jobs share the host desktop, Keychain
 access and installed tools. Changes outside the job folders can persist.
 For a separate macOS guest, see the [optional VM workflow](GUIDE.md#run-a-test-command-in-a-disposable-mac).

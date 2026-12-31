@@ -86,6 +86,52 @@ class VMSetupTests(unittest.TestCase):
         self.image()
         self.assertEqual(vm_setup.status(self.folder)["otherTemplates"], ["iOS Tests.nosync"])
 
+    def tart_mac(self, name="ventura"):
+        source = self.root / "vms" / name
+        source.mkdir(parents=True)
+        for part in ("config.json", "nvram.bin", "disk.img"):
+            (source / part).write_text(json.dumps({"version": 1, "arch": "arm64", "os": "darwin"}))
+        return source
+
+    def test_added_image_is_a_read_only_clone_and_can_be_chosen(self):
+        source = self.tart_mac()
+        before = (source / "disk.img").stat().st_mode
+        self.assertEqual(vm_setup.add_image(source), "ventura.nosync")
+        # With no standard image, the first one added runs the macOS tests.
+        added, = vm_setup.images()
+        self.assertIsNone(added["xcode"])
+        self.assertGreater(added["added"], 0)
+        self.assertEqual((added["name"], added["mac"], added["ios"]), ("ventura.nosync", True, False))
+        self.assertEqual((source / "disk.img").stat().st_mode, before)
+        self.assertEqual((Path(added["path"]) / "disk.img").stat().st_mode & 0o777, 0o400)
+        self.image()
+        vm_setup.select_image(self.folder.name)
+        self.assertEqual([(item["name"], item["mac"]) for item in vm_setup.images()],
+                         [(self.folder.name, True), ("ventura.nosync", False)])
+        with self.assertRaisesRegex(ValueError, "No image named"):
+            vm_setup.select_image("../ventura.nosync")
+        vm_setup.select_image("ventura.nosync")
+        self.assertEqual(vm_setup.selected_image().name, "ventura.nosync")
+        # A deleted choice falls back to the standard image.
+        (self.folder.parent / "ventura.nosync").rename(self.root / "gone")
+        self.assertEqual(vm_setup.selected_image(), self.folder)
+
+    def test_unsuitable_images_are_not_added(self):
+        source = self.tart_mac()
+        vm_setup.add_image(source)
+        with self.assertRaisesRegex(FileExistsError, "already"):
+            vm_setup.add_image(source)
+        saved = self.tart_mac("saved")
+        (saved / "state.vzvmsave").touch()
+        linux = self.tart_mac("linux")
+        (linux / "config.json").write_text(json.dumps({"version": 1, "arch": "arm64", "os": "linux"}))
+        link = self.root / "link"
+        link.symlink_to(source)
+        for folder in (saved, linux, link, self.root, self.root / "missing"):
+            with self.assertRaises(ValueError):
+                vm_setup.add_image(folder)
+        self.assertEqual([path.name for path in self.folder.parent.iterdir()], ["ventura.nosync"])
+
     def test_required_check_fails_when_setup_is_missing(self):
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
             vm_cli.main(["status", "--require-ready"])

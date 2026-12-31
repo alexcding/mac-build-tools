@@ -6,9 +6,16 @@ VM image, SSH server, or separate account is required.
 
 ## Choose the environment
 
-Choose **Local Mac** or **Tart VM** on the host, then turn on **Remote Access**.
-Stop sharing before switching. Existing pairings carry over, so review clients
-before allowing native access. Only the host chooses the environment.
+Turn on **This Mac** or **Tart VM** on the host.
+Both can be on. They share pairings, so review clients before turning on **This Mac**.
+Tests run one at a time. Turning one off stops its running test.
+
+| Test sent | Where it runs |
+| --- | --- |
+| iOS | Tart VM |
+| macOS with `--environment mac` | The host's desktop |
+| macOS with `--environment tart` | Tart VM |
+| macOS without `--environment` | Whichever is on, or Tart VM if both are |
 
 In Tart mode, install Tart and the Xcode template on the host. For iOS
 add the iOS template. Guest jobs use a new VM with no shared host folders
@@ -17,10 +24,10 @@ uses its own Xcode, simulator and build folders. The host stages the source
 and results, then discards the VM. Only session and result locations apply.
 A missing template or failed VM job never triggers native execution.
 
-To require a particular environment, use `mbt test --host mini --engine tart`
-or `--engine mac` with the project and scheme. A mismatch stops before
-the project is uploaded. Without `--host`, the same CLI runs locally and
-uses the local picker selection, initially Local Mac. The original `mbt remote mini` command still works.
+To require a particular environment, use `mbt test --host mini --environment tart`
+or `--environment mac` with the project and scheme. If it is off, the command stops before
+the project is uploaded. Both Macs need this version to choose when both are on. Without `--host`, the same CLI runs locally and
+uses the local picker selection, initially This Mac. The original `mbt remote mini` command still works.
 
 ## Spare Mac
 
@@ -30,17 +37,17 @@ uses the local picker selection, initially Local Mac. The original `mbt remote m
    desktop available for UI tests. Approve macOS test automation prompts
    locally on the first run.
 2. Copy this build of Mac Build Tools.app to Applications and open it. Select
-   **Remote Access → Start sharing**. Allow local network access and incoming
+   **This Mac** or **Tart VM** and turn on **Tests from other Macs**. Allow local network access and incoming
    connections when macOS asks. The Mac advertises `_testrelay._tcp` on
    Bonjour. The host accepts private IPv4 connections. Use the same trusted
    LAN on both Macs. The app requests that the system stay awake while sharing.
-3. Choose **Paired Macs → New invitation → Copy invitation**. Transfer it privately to
+3. Choose **Settings → Invite a Mac → New invitation → Copy invitation**. Transfer it privately to
    the other Mac. Each invitation pairs one client and expires in five minutes.
    Creating one grants whoever redeems it permission to run code on this Mac.
 
 Closing the window keeps the host active. Use the menu bar to stop sharing,
 or quit the app. Sharing starts off at the next launch. Pairings are kept
-until revoked. In **Paired Macs**, use **Cancel test** to interrupt a job
+until revoked. In **Settings → Manage**, use **Cancel test** to interrupt a job
 or **Revoke** to stop the job and remove that client's access.
 
 ## Sending Mac
@@ -68,7 +75,7 @@ From the root of a trusted Git checkout, use a shared Xcode scheme. For example,
 
 ```sh
 mbt test --host mini --project Demo.xcodeproj --scheme DemoMac
-mbt test --host mini --engine tart --project Demo.xcworkspace --scheme DemoMobile --ios "iPhone 18 Pro" --os 27.3
+mbt test --host mini --environment tart --project Demo.xcworkspace --scheme DemoMobile --ios "iPhone 18 Pro" --os 27.3
 ```
 
 Use your actual project, scheme, installed model and runtime. Omit `--os` for
@@ -85,12 +92,13 @@ For Cascade or another CI client, set the ordinary test command to
 Run from the Git root under the user that paired the runner. The command sends tracked and non-ignored new files, including local
 edits. Check the snapshot for secrets. Git history, submodules, ignored
 dependencies and links outside the checkout are unavailable. Logs go to
-standard output. A failed test exits nonzero and returns its result bundle if
+standard output when the run ends. Until then, the current step and test counts go to
+standard error if both Macs have 0.3.2 or newer. A failed test exits nonzero and returns its result bundle if
 available. An unavailable runner fails the command without executing it locally.
 
 ## Build locations
 
-Open **Mac Build Tools → Test Runner → Local Mac → Disposable Locations** on the spare Mac. Default
+Open **Mac Build Tools → This Mac → Temporary test folders → Edit** on the spare Mac. Default
 settings put the standard Xcode test build files inside a private job
 directory. No setup is required. Pick an existing folder to move any group
 to a different volume. Click **Edit** on a row or use the minus button to remove it.
@@ -118,6 +126,9 @@ takes priority for a single run. Each result has its own `run-*` directory.
 
 The test action does not create an archive or export on its own. Build
 scripts must use the provided variables to opt into those two folders.
+macOS test builds are signed to run locally, without a team or certificate, whatever
+the project says. A capability that needs a provisioning profile may be unavailable.
+
 Only the test result bundle and logs return to the sender. Signing keys,
 provisioning profiles, installed toolchains, global preferences and
 arbitrary script writes remain outside this arrangement.
@@ -160,7 +171,7 @@ retrying. If a job directory was replaced, cleanup stops for inspection.
 - Limits are 512 MiB compressed source, 2 GiB expanded archive, 8 MiB logs
   and 128 MiB returned results.
 
-In Local Mac mode, execution is under the logged-in user. Tests and build scripts
+When **This Mac** is on, execution is under the logged-in user. Tests and build scripts
 can access the host's files, network, Keychain and desktop. App containers,
 Xcode preferences, system caches, background services and changes outside
 the working directory can persist. A UI test can take focus on the spare

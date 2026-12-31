@@ -278,6 +278,16 @@ private func writeBase(_ root: URL) throws {
     #expect(guest.machine == nil)
 }
 
+@Test @MainActor func onlyOneVMRunsAtATime() throws {
+    try Workspace.withTemporaryRoot { fixture in
+        var first = IsolatedMac.takeSlot(in: fixture.root)
+        #expect(first != nil)
+        #expect(IsolatedMac.takeSlot(in: fixture.root) == nil)
+        first = nil
+        #expect(IsolatedMac.takeSlot(in: fixture.root) != nil)
+    }
+}
+
 @Test @MainActor func newGuestLibraryIsPrivateAndSupportsNewFolders() throws {
     _ = NSApplication.shared
     try Workspace.withTemporaryRoot { fixture in

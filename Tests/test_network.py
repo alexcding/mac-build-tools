@@ -79,7 +79,8 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(json.loads(args[-1]), PHONE)
             self.assertTrue((root / "snapshot.tar.gz").is_file())
             return 65, b"guest failure"
-        with patch.object(jobs, "guest_image") as image, patch.object(jobs, "run_child", guest):
+        with patch.object(jobs, "guest_image") as image, patch.object(jobs, "run_child", guest), \
+                patch.object(jobs, "wait_for_vm"):
             result = jobs.run_job(PHONE, archive({"Demo.xcodeproj/project.pbxproj": b"data"}),
                                   io.BytesIO(), self.root, lambda: False, tart=True)
             image.assert_called_once_with(PHONE["ios"])
@@ -97,6 +98,9 @@ class SessionTests(unittest.TestCase):
 
     def test_guest_destinations(self):
         self.assertIn("platform=macOS", jobs.guest_command(MAC))
+        self.assertIn("CODE_SIGN_IDENTITY=-", jobs.guest_command(MAC))
+        self.assertNotIn("CODE_SIGN_IDENTITY=-", jobs.guest_command(PHONE))
+        self.assertIn("CODE_SIGN_IDENTITY=-", jobs.xcode_arguments(MAC, jobs.locations.Layout(self.root)))
         args = jobs.guest_command(dict(PHONE, plan="UI checks"))
         self.assertIn("platform=iOS Simulator,name=iPhone 18 Pro,OS=27.3", args)
         self.assertIn("UI checks", args)
@@ -126,6 +130,17 @@ class SessionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 jobs.validate(bad)
 
+    def test_an_oversized_result_keeps_the_outcome_and_log(self):
+        def child(args, root, env, cancelled, **_):
+            (root / jobs.RESULT).mkdir()
+            (root / jobs.RESULT / "data").write_bytes(b"x" * 100)
+            return 0, b"All passed"
+        output = io.BytesIO()
+        with patch.object(jobs, "MAX_RESULT", 50), patch.object(jobs, "run_child", child), patch.object(jobs, "check_summary"):
+            code, log = jobs.run_job(MAC, archive({"Demo.xcodeproj/project.pbxproj": b"data"}), output, self.root, lambda: False)
+        self.assertEqual((code, output.getvalue()), (0, b""))
+        self.assertTrue(log.startswith(b"All passed") and b"not kept" in log)
+
     def test_no_tests_cannot_pass(self):
         with patch.object(sp, "check_output", return_value=b'{"result":"Passed","failedTests":0,"passedTests":0}'):
             with self.assertRaises(ValueError):
@@ -144,6 +159,10 @@ class NetworkTests(unittest.TestCase):
         cls.tmp.cleanup()
 
     def setUp(self):
+        # Submissions leave a run record. Keep it out of this Mac's own list.
+        folder = patch.object(network.records, "directory", return_value=self.root / "Runs")
+        folder.start()
+        self.addCleanup(folder.stop)
         self.updates = []
         self.gate = threading.Event()
         self.entered = threading.Event()
@@ -221,6 +240,67 @@ class NetworkTests(unittest.TestCase):
             self.invoke(peer)
         self.assertEqual(self.started, 0)
 
+    def test_environment_option(self):
+        command = ["test", "--project", MAC["project"], "--scheme", "Demo"]
+        for flags, expected in (([], "chosen"), (["--environment", "mac"], "mac"), (["--environment", "tart"], "tart"), (["--engine", "tart"], "tart")):
+            with patch.object(network, "local_test", return_value=0) as run, \
+                    patch.object(network, "selected_engine", return_value="chosen"), \
+                    patch.object(network.locations, "result_parent"):
+                network.main(command + flags)
+            self.assertEqual(run.call_args.args[3], expected)
+
+    def test_received_test_is_recorded_with_its_sender(self):
+        def run(*_, record, tart, overrides):
+            self.assertFalse(tart)
+            record.feed(b"Test Case '-[A b]' passed (0.100 seconds).\n")
+            return 65, b"Expected failure"
+        self.host.run, self.host.recorded = run, True
+        earlier = set((self.root / "Runs").glob("*.json"))
+        peer = self.pair()
+        self.assertEqual(self.invoke(peer), 65)
+        file, = set((self.root / "Runs").glob("*.json")) - earlier
+        data = network.json.loads(file.read_text())
+        self.assertEqual((data["sender"], data["code"], data["tests"][0]["name"], data["path"]),
+                         (dict(id=peer["id"], name="Test Mac"), 65, "A/b", MAC["project"]))
+
+    def test_progress_reaches_a_sender_that_asks(self):
+        ready = threading.Event()
+        def run(*args, record, tart, overrides):
+            record.phase("Building")
+            record.feed(b"SwiftCompile normal arm64 /a/B.swift (in target 'Demo' from project 'Demo')\n")
+            while not ready.wait(0.05):
+                args[4]()
+            record.feed(b"Test Case '-[T.A b]' passed (0.100 seconds).\nTest Case '-[T.A c]' started.\n")
+            time.sleep(1.1)
+            args[4]()
+            return 65, b"Test Case '-[T.A c]' failed (0.100 seconds).\n"
+        self.host.run, self.host.recorded = run, True
+        peer, seen = self.pair(), []
+        merge = network.records.Record.merge
+        def watch(record, update):
+            merge(record, update)
+            seen.append((record.data["phase"], record.data["now"], {k: v["state"] for k, v in record.tests.items()}))
+            if update["now"]:
+                ready.set()
+        earlier = set((self.root / "Runs").glob("*.json"))
+        with tempfile.TemporaryDirectory() as folder, patch.object(network.records.Record, "merge", watch), \
+                patch.object(network.vm_run, "pack_source", side_effect=lambda out, _: out.write(b"job")), \
+                patch("sys.stdout"), patch("sys.stderr"):
+            (Path(folder) / MAC["project"]).mkdir()
+            self.assertEqual(network.submit(peer, MAC, Path(folder), Path(folder), alias="mini"), 65)
+        self.assertIn(("Building", "Compiling Demo", {}), seen)
+        self.assertEqual(seen[-1], ("Testing", "Compiling Demo", {"A/b": "passed", "A/c": "running"}))
+        sent, = [data for file in set((self.root / "Runs").glob("*.json")) - earlier
+                 if (data := network.json.loads(file.read_text()))["host"] == "mini"]
+        self.assertEqual((sent["engine"], [item["state"] for item in sent["tests"]]), ("mac", ["passed", "failed"]))
+
+    def test_a_pass_without_its_large_result_is_a_pass(self):
+        self.host.run = lambda *_: (0, b"All passed")
+        with tempfile.TemporaryDirectory() as folder, patch("sys.stdout"), patch("sys.stderr"), \
+                patch.object(network.vm_run, "pack_source", side_effect=lambda out, _: out.write(b"job")):
+            (Path(folder) / MAC["project"]).mkdir()
+            self.assertEqual(network.submit(self.pair(), MAC, Path(folder), Path(folder)), 0)
+
     def test_engine_mismatch_rejected_before_upload(self):
         peer = self.pair()
         with tempfile.TemporaryDirectory() as folder:
@@ -228,10 +308,54 @@ class NetworkTests(unittest.TestCase):
             (root / MAC["project"]).mkdir()
             with patch.object(network.vm_run, "pack_source", side_effect=lambda out, _: out.write(b"job")), \
                     patch.object(wire, "copy_out") as upload:
-                with self.assertRaisesRegex(ValueError, "No project sent"):
+                with self.assertRaisesRegex(ValueError, "Tart VM is off"):
                     network.submit(peer, MAC, root, root, "tart")
                 upload.assert_not_called()
         self.assertEqual(self.started, 0)
+
+    def ask(self, peer, job=MAC, **extra):
+        """The engine the host picks. The connection closes before anything is uploaded."""
+        with wire.connect(peer) as sock:
+            wire.send(sock, action="test", id=peer["id"], token=peer["token"], job=job, size=3, **extra)
+            engine = network.response(sock)["engine"]
+        self.wait_for(lambda: not self.host.active)
+        return engine
+
+    def test_both_engines_share_one_pairing(self):
+        peer = self.pair()
+        self.assertEqual(self.ask(peer), "mac")
+        with self.assertRaisesRegex(ValueError, "Tart VM is off"):
+            self.ask(peer, engine="tart")
+        with patch.object(jobs, "guest_image"):
+            self.host.command("share", "mac,tart")
+        self.assertEqual(self.updates[-1]["engines"], ["mac", "tart"])
+        self.assertEqual([self.ask(peer), self.ask(peer, engine="mac"), self.ask(peer, engine="tart"), self.ask(peer, PHONE)],
+                         ["tart", "mac", "tart", "tart"])
+        for extra in (dict(engine="mac", job=PHONE), dict(engine="other"), dict(engine=["mac"])):
+            with self.assertRaises(ValueError):
+                self.ask(peer, **extra)
+        self.host.command("share", "tart")
+        with self.assertRaisesRegex(ValueError, "This Mac is off"):
+            self.ask(peer, engine="mac")
+
+    def test_turning_an_engine_off_stops_its_test(self):
+        peer = self.pair()
+        with patch.object(jobs, "guest_image"):
+            self.host.command("share", "mac,tart")
+        with wire.connect(peer) as sock:
+            wire.send(sock, action="test", id=peer["id"], token=peer["token"], job=MAC, size=1, engine="mac")
+            self.assertTrue(network.response(sock)["ready"])
+            sock.sendall(b"x")
+            self.assertTrue(self.entered.wait(4))
+            self.host.command("share", "tart")
+            with self.assertRaisesRegex(ValueError, "Cancel"):
+                network.response(sock)
+        self.wait_for(lambda: not self.host.active)
+
+    def test_missing_vm_leaves_this_mac_on(self):
+        with patch.object(jobs, "guest_image", side_effect=ValueError("No template")):
+            self.host.command("share", "mac,tart")
+        self.assertEqual((self.updates[-1]["engines"], self.updates[-1]["problem"]), (["mac"], "No template"))
 
     def test_two_clients_run_serially(self):
         one, two = self.pair(), self.pair()

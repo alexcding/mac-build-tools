@@ -20,11 +20,11 @@ optional mode works from the CLI.
 
 Choose **Build Cache** in the sidebar for Swift package snapshots, compiler
 settings and storage usage. See [Build Cache](README.md#build-cache) for direct
-Xcode setup and CI commands. Choose **Test Runner** for the environments below.
+Xcode setup and CI commands. Choose **This Mac** or **Tart VM** for the environments below.
 
 ## Disposable Locations
 
-Choose **Local Mac** to see the folders a local test run uses. **Created
+Choose **This Mac** to see the folders a local test run uses. **Created
 fresh** means each run starts with an empty location, including Derived Data,
 package caches and build products. **Test run** stands for the private folder
 created for that run. Xcode and returned test results are kept.
@@ -58,9 +58,9 @@ entries and Mac Build Tools's private network settings are rejected.
 ## Network test runner
 
 Use a spare Mac as a [native Xcode test runner](NETWORK-RUNNER.md).
-Choose an environment, enable **Remote Access** and confirm **Start sharing**. Use
+Turn on **Tests from other Macs** on **This Mac** or **Tart VM**. Use
 `mbt hosts`, `mbt pair mini` and `mbt test --host mini`
-on the sender. Local Mac supports macOS tests only. iOS tests require a
+on the sender. **This Mac** supports macOS tests only. iOS tests require a
 disposable Tart VM with a prepared iOS template.
 
 ## Try it
@@ -257,7 +257,7 @@ are outside that workspace.
 
 ## Isolated Mac for macOS tests and iOS Simulator
 
-Choose **Isolated Mac** in the menu bar or the viewer Dock. The signed app
+Choose **Isolated Mac** in the viewer Dock. The signed app
 from `Scripts/package.sh` uses Apple's Virtualization framework. It runs a private
 APFS copy of a local macOS image. It does not need Docker, a running Tart
 service or an additional account on your Mac.

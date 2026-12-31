@@ -138,33 +138,91 @@ final class HostPower: ObservableObject {
 }
 
 struct HostSettings: View {
+    @ObservedObject var runner: NetworkRunner
     @ObservedObject var power: HostPower
+    @ObservedObject var macs: PairedMacs
+    @ObservedObject var store: RunStore
+    @State private var pairing = false
+    @State private var managing = false
+    @State private var forgetting: PairedMacs.Mac?
+    @State private var forgetProblem: String?
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            Text("Startup and display").font(.headline)
-            Toggle("Launch Mac Build Tools at login", isOn: Binding(
-                get: { power.login == .enabled || power.login == .requiresApproval }, set: power.changeLogin))
-            if power.login == .requiresApproval {
-                Button("Approve in Login Items…") { SMAppService.openSystemSettingsLoginItems() }
-            }
-            if !power.problem.isEmpty { Text(power.problem).foregroundStyle(.red) }
-            Text("Network sharing stays off until you start it.").font(.callout).foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            PageHeader(title: "Settings", detail: "Startup, display and pairing") {}
             Divider()
-            Picker("While Mac Build Tools is open", selection: Binding(get: { power.policy }, set: { power.set($0) })) {
-                ForEach(DisplayPolicy.allCases, id: \.self) { Text($0.name).tag($0) }
-            }.pickerStyle(.radioGroup)
-            if power.policy == .dim {
-                Text("All screens darken after 30 seconds without input. Move the mouse to reveal them. The shade can appear in screenshots and does not lock the Mac.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            Text("Native UI tests need an unlocked desktop. Screen lock policies still apply. Tart can run with the display asleep.")
-                .font(.callout).foregroundStyle(.secondary)
-            Button("Lock Screen settings…") {
-                if let url = URL(string: "x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension") {
-                    NSWorkspace.shared.open(url)
+            Form {
+                Section {
+                    Toggle("Launch Mac Build Tools at login", isOn: Binding(
+                        get: { power.login == .enabled || power.login == .requiresApproval }, set: power.changeLogin))
+                    if power.login == .requiresApproval {
+                        Button("Approve in Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                    }
+                    if !power.problem.isEmpty { Text(power.problem).foregroundStyle(.red) }
+                } footer: {
+                    Text("Network sharing stays off until you start it.").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }
-        }.padding(20).frame(width: 345).fixedSize(horizontal: false, vertical: true)
+                Section {
+                    Picker("While Mac Build Tools is open", selection: Binding(get: { power.policy }, set: { power.set($0) })) {
+                        ForEach(DisplayPolicy.allCases, id: \.self) { Text($0.name).tag($0) }
+                    }.pickerStyle(.inline)
+                    Button("Lock Screen Settings") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                } footer: {
+                    Text((power.policy == .dim ? "All screens darken after 30 seconds without input. Move the mouse to reveal them. The shade can appear in screenshots and does not lock the Mac. " : "")
+                         + "Native UI tests need an unlocked desktop. Tart can run with the display asleep.")
+                        .foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Section {
+                    ForEach(runner.clients) { mac in
+                        HStack {
+                            Text(mac.name).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Text(mac.state).foregroundStyle(.secondary)
+                        }
+                    }
+                    if runner.active {
+                        Button(runner.clients.isEmpty ? "Invite a Mac" : "Manage") { managing = true }.disabled(runner.address.isEmpty || runner.stopping)
+                    } else {
+                        Text("To pair a Mac, first turn on Tests from other Macs on This Mac or Tart VM.").foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Macs that can test here")
+                } footer: {
+                    Text("Only pair Macs you trust. On This Mac, their tests run as you and can reach your files. In a Tart VM, they stay inside the VM. Closing the window keeps sharing on.")
+                        .foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Section("Send tests to another Mac") {
+                    ForEach(macs.macs) { mac in
+                        HStack(spacing: 10) {
+                            Text(mac.id).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Text(macs.status(mac, running: store.running)).foregroundStyle(.secondary)
+                            Button("Forget") { forgetting = mac }.controlSize(.small)
+                        }
+                    }
+                    Button("Pair a Mac") { pairing = true }
+                }
+            }.formStyle(.grouped).scrollContentBackground(.hidden).frame(maxWidth: 640).padding(.leading, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .sheet(isPresented: $pairing) { PairSheet(macs: macs) }
+        .sheet(isPresented: $managing) { RunnerPanel(runner: runner) }
+        .alert("Forget \(forgetting?.id ?? "this Mac")?", isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }),
+               presenting: forgetting) { mac in
+            Button("Cancel", role: .cancel) {}
+            Button("Forget", role: .destructive) { forgetProblem = PairSheet.run(["forget", mac.id]); macs.reload() }
+        } message: { _ in
+            Text("You’ll need a new invitation to send tests there again. To remove access completely, revoke this Mac on the other one too.")
+        }
+        .alert("Couldn’t forget this Mac", isPresented: Binding(get: { forgetProblem != nil }, set: { if !$0 { forgetProblem = nil } })) {
+            Button("OK") {}
+        } message: { Text(forgetProblem ?? "") }
         .onAppear { power.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in power.refresh() }
     }

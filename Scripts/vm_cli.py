@@ -80,6 +80,9 @@ def main(argv):
     status = commands.add_parser("status", help="Check installed tools and template without starting a VM.")
     status.add_argument("--require-ready", action="store_true", help="Exit with an error when setup is incomplete.")
     status.add_argument("--image", type=Path, help="Check a specific template.")
+    commands.add_parser("images", help="List the VM images on this Mac.")
+    commands.add_parser("add-image", help="Clone a shut-down Tart VM folder into the image list.").add_argument("folder", type=Path)
+    commands.add_parser("use-image", help="Use an image for macOS tests.").add_argument("name")
     commands.add_parser("install-tart", help="Install the pinned Tart release privately for this user.")
     commands.add_parser("install-template", help="Download 70.3 GB and prepare the trimmed Xcode 27.3 base.")
     runtime = commands.add_parser("install-runtime", help="Download an Apple runtime inside a new setup VM.")
@@ -90,7 +93,7 @@ def main(argv):
     agent.add_argument("--image", type=Path, help="Read-only .nosync template.")
     agent.add_argument("--window", action="store_true", help="Show the guest desktop while the agent works.")
     run = commands.add_parser("run", help="Run a command in a disposable copy of the read-only base.")
-    run.add_argument("--image", type=Path, help="Read-only .nosync folder. Defaults to the readonly template.")
+    run.add_argument("--image", type=Path, help="Read-only .nosync folder. Defaults to the image chosen for macOS tests.")
     run.add_argument("--window", action="store_true", help="Show this VM while the test runs.")
     run.add_argument("--memory-gib", type=int, choices=range(4, 17), metavar="GiB",
                      help="Override the assigned guest memory for this run only (4–16 GiB).")
@@ -104,10 +107,19 @@ def main(argv):
         argv = argv[2:]
     args = parser.parse_args(argv)
     if args.action == "status":
-        state = vm_setup.status(args.image or vm_setup.default_image())
+        state = vm_setup.status(args.image or vm_setup.selected_image())
         print(json.dumps(state))
         if args.require_ready and not (state["supported"] and state["tart"] and state["templateBytes"]):
             raise ValueError(state["issue"] or "Install Tart and the read-only template before running VM tests.")
+        return 0
+    if args.action == "images":
+        print(json.dumps(vm_setup.images()))
+        return 0
+    if args.action == "add-image":
+        print(vm_setup.add_image(args.folder))
+        return 0
+    if args.action == "use-image":
+        vm_setup.select_image(args.name)
         return 0
     if not worker:
         return supervise(argv)
@@ -116,14 +128,14 @@ def main(argv):
             from . import vm_agent
         else:
             import vm_agent
-        return vm_agent.serve(args.root, args.image or vm_setup.default_image(), args.window)
+        return vm_agent.serve(args.root, args.image or vm_setup.selected_image(), args.window)
     if args.action != "run":
         install(args)
         return 0
     if args.timeout < 1:
         parser.error("The test timeout must be positive.")
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
-    code = vm_run.run(args.image or vm_setup.default_image(), command, products=args.products,
+    code = vm_run.run(args.image or vm_setup.selected_image(), command, products=args.products,
                       window=args.window, timeout=args.timeout, memory_gib=args.memory_gib)
     if args.report:
         # Only a completed guest command returns a report to the caller.

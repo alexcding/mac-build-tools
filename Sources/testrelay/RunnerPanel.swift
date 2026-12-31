@@ -2,7 +2,6 @@ import SwiftUI
 
 struct RunnerPanel: View {
     @ObservedObject var runner: NetworkRunner
-    var environment: RelayDestination = .mac
     @State private var revoking: NetworkRunner.Client?
     @Environment(\.dismiss) private var dismiss
 
@@ -13,7 +12,7 @@ struct RunnerPanel: View {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-            Label("Sharing \(environment.label) · \(status)", systemImage: "network")
+            Label(([places] + [status]).filter { !$0.isEmpty }.joined(separator: " · "), systemImage: "network")
                 .foregroundStyle(.secondary).textSelection(.enabled)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -76,6 +75,10 @@ struct RunnerPanel: View {
         } message: { client in
             Text("This will stop any test from \(client.name) and require a new invitation.")
         }
+    }
+
+    private var places: String {
+        RelayDestination.allCases.filter(runner.sharing.contains).map(\.label).joined(separator: " and ")
     }
 
     private var status: String {

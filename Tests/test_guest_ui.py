@@ -40,7 +40,7 @@ class GuestUITests(unittest.TestCase):
         self.vm.name = "private"
         data = b"\xff\xd8\xffimage\xff\xd9"
         typed = "not a shell expansion: $(hostname) · 中文"
-        with patch.object(sp, "run") as command:
+        with patch.object(sp, "run") as command, patch.object(guest_ui, "bounded", command):
             command.return_value = sp.CompletedProcess([], 0, data)
             reply = vm_agent.response(self.vm, {"id": 1, "method": "tools/call",
                                                 "params": {"name": "desktop_screenshot"}})
@@ -57,7 +57,7 @@ class GuestUITests(unittest.TestCase):
             for call in command.call_args_list:
                 self.assertEqual(call.args[0][:4], ["tart", "exec", "-i", "private"])
                 self.assertNotIn(typed, call.args[0])
-            self.assertEqual(json.loads(command.call_args.kwargs["input"]),
+            self.assertEqual(json.loads(command.call_args.args[1]),
                              {"action": "desktop_type", "text": typed})
             self.assertIn("kern.hv_vmm_present", command.call_args_list[0].args[0][6])
             self.assertIn(b"CGPreflightPostEventAccess()", command.call_args_list[0].kwargs["input"])
@@ -69,10 +69,17 @@ class GuestUITests(unittest.TestCase):
 
     def test_transport_errors_do_not_become_images(self):
         for code, data in [(0, b"OK"), (0, b"\xff\xd8\xffmissing end"), (1, b"No guest permission")]:
-            with patch.object(sp, "run", return_value=sp.CompletedProcess([], code, data)):
+            with patch.object(guest_ui, "bounded", return_value=sp.CompletedProcess([], code, data)):
                 result, failed = guest_ui.perform("vm", "desktop_screenshot", {})
                 self.assertTrue(failed)
                 self.assertIsInstance(result, str)
+
+    def test_guest_output_is_never_held_past_its_limit(self):
+        result = guest_ui.bounded(["/usr/bin/yes"], b"", limit=1000, timeout=20)
+        self.assertEqual(len(result.stdout), 1001)
+        self.assertEqual(guest_ui.bounded(["/bin/cat"], b"typed", limit=1000, timeout=20).stdout, b"typed")
+        with self.assertRaises(sp.TimeoutExpired):
+            guest_ui.bounded(["/bin/sleep", "20"], b"", limit=1000, timeout=0.2)
 
     def test_nested_guest_tools_validate_coordinates_and_nonempty_text(self):
         for action, args in [

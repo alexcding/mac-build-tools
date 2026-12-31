@@ -172,12 +172,17 @@ struct IsolatedMacView: View {
     }
 }
 
-private struct GuestDisplay: NSViewRepresentable {
+struct GuestDisplay: NSViewRepresentable {
     let machine: VZVirtualMachine
     let resolution: ViewerResolution
     @Binding var error: String?
+    /// A screen its owner keeps while this view comes and goes.
+    var kept: VZVirtualMachineView?
+
+    func makeCoordinator() -> Bool { kept != nil }
 
     func makeNSView(context: Context) -> VZVirtualMachineView {
+        if let kept { return kept }
         let view = VZVirtualMachineView()
         view.virtualMachine = machine
         return view
@@ -197,7 +202,7 @@ private struct GuestDisplay: NSViewRepresentable {
         if error != issue { DispatchQueue.main.async { self.error = issue } }
     }
 
-    static func dismantleNSView(_ view: VZVirtualMachineView, coordinator: ()) {
-        view.virtualMachine = nil
+    static func dismantleNSView(_ view: VZVirtualMachineView, coordinator kept: Bool) {
+        if !kept { view.virtualMachine = nil }
     }
 }

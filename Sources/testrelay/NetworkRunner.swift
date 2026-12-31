@@ -150,12 +150,17 @@ final class RunnerAdvertisement {
         let clients: [Client]
         let invitation: String?
         let expired: Bool?
+        let engines: [String]?
+        let problem: String?
     }
     @Published var clients: [Client] = []
     @Published var address = ""
     @Published var problem = ""
     @Published var active = false
     @Published var stopping = false
+    /// What the person turned on, and what the service says is on.
+    @Published private(set) var sharing: Set<RelayDestination> = []
+    @Published private(set) var confirmed: Set<RelayDestination> = []
     @Published var invitation = ""
     @Published var copied = false
     private let service = RunnerAdvertisement()
@@ -165,9 +170,24 @@ final class RunnerAdvertisement {
     private var expiry: Task<Void, Never>?
     private var assertion: NSObjectProtocol?
 
+    /// One service shares both. Its pairings and address stay the same.
+    func turnOff(_ environment: RelayDestination) {
+        guard sharing.contains(environment) else { return }
+        if sharing.count == 1 { stop() } else { share(sharing.subtracting([environment])) }
+    }
+
+    private func share(_ next: Set<RelayDestination>) {
+        sharing = next
+        send("share", id: next.map(\.rawValue).sorted().joined(separator: ","))
+    }
+
     func start(environment: RelayDestination) {
+        guard !stopping else { return }
+        if active { problem = ""; share(sharing.union([environment])); return }
         guard let host = RunnerDiscovery.hostname else { problem = "Set a local hostname in System Settings → Sharing."; return }
-        do { launch(host: host, args: ["-IB", try RunnerDiscovery.script().path, environment == .tart ? "_tart_host" : "_host", host], interface: 0) }
+        do { launch(host: host, args: ["-IB", try RunnerDiscovery.script().path, environment == .tart ? "_tart_host" : "_host", host], interface: 0)
+            if active { sharing = [environment] }
+        }
         catch { problem = String(describing: error) }
     }
 
@@ -238,6 +258,8 @@ final class RunnerAdvertisement {
             }
         }
         clients = update.clients
+        if let engines = update.engines { confirmed = Set(engines.compactMap(RelayDestination.init)) }
+        if let text = update.problem { problem = text; sharing = confirmed }
         if update.expired == true { clearInvitation() }
         if let value = update.invitation {
             clearInvitation()
@@ -283,6 +305,8 @@ final class RunnerAdvertisement {
     func stop() {
         guard active else { return }
         stopping = true
+        sharing = []
+        confirmed = []
         service.stop()
         clearInvitation()
         try? input?.close()

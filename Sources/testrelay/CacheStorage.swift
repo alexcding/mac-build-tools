@@ -27,6 +27,7 @@ struct CacheStorage: Sendable {
         var bytes: Int64 = 0
         var snapshots = 0
         var report: Report?
+        var prepared = 0
     }
 
     var reportFile: URL { root.appendingPathComponent("compiler.json") }
@@ -66,7 +67,19 @@ struct CacheStorage: Sendable {
     func usage() throws -> Usage {
         let saved = try entries()
         let report = try? JSONDecoder().decode(Report.self, from: Data(contentsOf: reportFile))
-        return Usage(bytes: saved.reduce(0) { $0 + $1.1.bytes }, snapshots: saved.count, report: report)
+        return Usage(bytes: saved.reduce(0) { $0 + $1.1.bytes }, snapshots: saved.count, report: report,
+                     prepared: (try? fm.attributesOfItem(atPath: preparedFile.path)[.size] as? Int) ?? 0)
+    }
+
+    private var preparedFile: URL { root.appendingPathComponent("prepared") }
+
+    /// One byte for each prepared worktree. Appending keeps the count right when the app and `mbt` run together.
+    func countPrepared() {
+        guard (try? ensureRoot()) != nil else { return }
+        let fd = open(preparedFile.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return }
+        _ = write(fd, "1", 1)
+        close(fd)
     }
 
     func record(_ report: Report) throws {

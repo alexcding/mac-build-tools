@@ -134,6 +134,7 @@ struct BuildCache: Sendable {
                 if (try? seed(source, target, project: project, peer: peer, pins: pins,
                               origin: saved.origin, archive: nil)) == true {
                     count += 1
+                    storage.countPrepared()
                     continue
                 }
             }
@@ -141,14 +142,83 @@ struct BuildCache: Sendable {
                 throw Failure("Resolve packages in the main checkout using Xcode’s default Derived Data location.")
             }
             if try seed(live, target, project: project, peer: peer, pins: pins,
-                        origin: live.path, archive: entry) { count += 1 }
+                        origin: live.path, archive: entry) {
+                count += 1
+                storage.countPrepared()
+            }
         }
         return count
+    }
+
+    struct Worktree: Identifiable, Equatable, Sendable {
+        enum State: Equatable, Sendable {
+            /// Packages are in place and match the main checkout.
+            case ready
+            /// Xcode resolved this worktree's own versions.
+            case own
+            /// Other versions, by package name. Nothing is copied.
+            case differs([String])
+            case waiting
+        }
+        let project: String
+        let name: String
+        let state: State
+        let prepared: Date?
+        var id: String { project }
+    }
+
+    struct Status: Equatable, Sendable {
+        var packages = 0
+        var worktrees: [Worktree] = []
+        var ready: Int { worktrees.filter { $0.state == .ready || $0.state == .own }.count }
+    }
+
+    /// What the app shows for a project. Reads only small files, never runs Git and changes nothing.
+    func status(_ project: URL) throws -> Status {
+        let pins = try? Data(contentsOf: lock(project))
+        let mine = pins.flatMap(Self.versions) ?? [:]
+        let worktrees = try peers(project).map { peer -> Worktree in
+            let values = try? folder(peer).appendingPathComponent("SourcePackages")
+                .resourceValues(forKeys: [.creationDateKey, .isDirectoryKey])
+            let theirs = try? Data(contentsOf: lock(peer))
+            let state: Worktree.State
+            if values?.isDirectory == true {
+                state = theirs == pins ? .ready : .own
+            } else if theirs == pins, pins != nil {
+                state = .waiting
+            } else {
+                let other = theirs.flatMap(Self.versions) ?? [:]
+                state = .differs(Set(mine.keys).union(other.keys).filter { mine[$0] != other[$0] }.sorted())
+            }
+            return Worktree(project: peer.path, name: Self.branch(of: peer), state: state, prepared: values?.creationDate)
+        }
+        return Status(packages: mine.count,
+                      worktrees: worktrees.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
+    }
+
+    private static func versions(_ pins: Data) -> [String: String]? {
+        guard let list = try? JSONDecoder().decode(Lockfile.self, from: pins).pins else { return nil }
+        let pairs = list.enumerated().map { ($1.identity ?? "package \($0 + 1)", $1.state.revision ?? "") }
+        return Dictionary(pairs) { first, _ in first }
+    }
+
+    private static func branch(of project: URL) -> String {
+        var root = project.deletingLastPathComponent()
+        while root.path != "/" && !FileManager.default.fileExists(atPath: root.appendingPathComponent(".git").path) {
+            root.deleteLastPathComponent()
+        }
+        if let link = try? String(contentsOf: root.appendingPathComponent(".git"), encoding: .utf8), link.hasPrefix("gitdir: ") {
+            let git = URL(fileURLWithPath: link.dropFirst(8).trimmingCharacters(in: .newlines))
+            let head = (try? String(contentsOf: git.appendingPathComponent("HEAD"), encoding: .utf8)) ?? ""
+            if head.hasPrefix("ref: refs/heads/") { return head.dropFirst(16).trimmingCharacters(in: .newlines) }
+        }
+        return root.lastPathComponent
     }
 
     private struct Lockfile: Decodable {
         struct Pin: Decodable {
             struct State: Decodable { let revision: String? }
+            let identity: String?
             let state: State
         }
         let pins: [Pin]

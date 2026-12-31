@@ -106,8 +106,6 @@ struct ActivityMenu: View {
                     Label(desktop?.background == true ? "Show Preview" : "Open Mac Build Tools", systemImage: "macwindow")
                 }.buttonStyle(.plain)
                 Spacer()
-                Button("Isolated Mac") { dismiss(); launchIsolatedMac() }.buttonStyle(.plain)
-                Spacer()
                 Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.plain).foregroundStyle(.secondary)
             }.padding(.horizontal, 16).frame(height: 42)
         }.frame(width: 404)
@@ -200,8 +198,8 @@ private struct MenuRoot: View {
 final class MenuBar: NSObject, NSPopoverDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
-    private let monitor = ActivityMonitor()
-    private lazy var windows = SessionWindows(monitor: monitor)
+    let monitor = ActivityMonitor()
+    private(set) lazy var windows = SessionWindows(monitor: monitor)
     private var clock: Task<Void, Never>?
 
     private let runner: NetworkRunner
@@ -219,8 +217,8 @@ final class MenuBar: NSObject, NSPopoverDelegate {
             button.target = self
         }
         let host = NSHostingController(rootView: MenuRoot(monitor: monitor, runner: runner, select: { [weak self] job in
-            self?.windows.show(job)
             self?.popover.performClose(nil)
+            if job.kind == .guest && job.pid == getpid() { open() } else { self?.windows.show(job) }
         }, dismiss: { [weak self] in self?.popover.performClose(nil) }) { [weak self] in
             self?.popover.performClose(nil)
             open()

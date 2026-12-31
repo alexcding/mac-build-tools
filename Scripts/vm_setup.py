@@ -1,5 +1,7 @@
 """Private Tart tools and a verified, read-only macOS image for disposable tests."""
+import contextlib
 import ctypes
+import errno
 import fcntl
 import hashlib
 import json
@@ -32,6 +34,105 @@ def tools():
 
 def default_image():
     return image.library_image(Path.home() / "Documents/TestRelay/VMs")
+
+
+def choice_file():
+    return tools().parent / "vm-image"
+
+
+def selected_image():
+    """The image for macOS tests. A choice that is gone falls back to the standard one."""
+    default = default_image()
+    try:
+        name = choice_file().read_text().strip()
+        if name and "/" not in name and not name.startswith(".") and (default.parent / name).is_dir():
+            return default.parent / name
+    except (OSError, UnicodeDecodeError):
+        pass
+    return default
+
+
+def named_image(name):
+    library = default_image().parent
+    if name not in (item["name"] for item in images()):
+        raise ValueError(f"No image named {name} in {library}.")
+    return library / name
+
+
+def select_image(name):
+    folder = named_image(name)
+    file = choice_file()
+    file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=file.parent, delete=False) as out:
+        out.write(folder.name)
+    os.replace(out.name, file)
+
+
+def images():
+    default, chosen = default_image(), selected_image()
+    names = other_templates(default)
+    with contextlib.suppress(OSError, ValueError):
+        if inspect_image(default):
+            names.insert(0, default.name)
+    result = []
+    for name in names:
+        folder, ios, xcode = default.parent / name, False, None
+        with contextlib.suppress(OSError, ValueError):
+            ios = (image.runtime_info(folder) or {}).get("platform") == "iOS"
+        # Only the prepared image says what it holds.
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            image.local_receipt(folder)
+            xcode = "27.3"
+        result.append(dict(name=name, path=str(folder), bytes=inspect_image(folder), ios=ios, mac=folder == chosen, xcode=xcode,
+                           added=folder.stat().st_birthtime,
+                           iosTests=ios and name == "iOS.nosync"))
+    return result
+
+
+def add_image(source):
+    """Clone a shut-down Tart Mac into the library, read-only. APFS shares its storage with the original."""
+    library = default_image().parent
+    source = Path(os.path.abspath(source))
+    name = source.name.removesuffix(".nosync")
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError("Choose the folder of a Tart VM.")
+    if not name or name.startswith(".") or not name.isprintable() or len(name) > 80:
+        raise ValueError("Rename the VM folder first. Use a short, plain name.")
+    target = library / (name + ".nosync")
+    if os.path.lexists(target):
+        raise FileExistsError(f"An image named {name} is already in the list.")
+    if any(os.path.lexists(source / part) for part in ("state.vzvmsave", "overlay.asif")):
+        raise ValueError("Shut down this VM first. Suspended VMs can’t be added.")
+    try:
+        metadata = image.regular(source / "config.json")
+    except FileNotFoundError:
+        raise ValueError("Choose the folder of a Tart VM. It contains config.json, nvram.bin and a disk.") from None
+    library.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with metadata, tempfile.TemporaryDirectory(dir=library, prefix=".adding-") as tmp:
+        try:
+            # Tart holds a write lock on this file while the VM runs.
+            fcntl.lockf(metadata, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Shut down this VM first.") from None
+        staged = Path(tmp) / "image"
+        staged.mkdir(mode=0o700)
+        parts = ["nvram.bin", image.disk_name(source)]
+        parts += [part for part in ("manifest.json", "local-checksums.json", "runtime.asif") if os.path.lexists(source / part)]
+        try:
+            image.clone_file(metadata, staged / "config.json", 0o400)
+            for part in parts:
+                with image.regular(source / part) as stream:
+                    image.clone_file(stream, staged / part, 0o400)
+        except OSError as error:
+            if error.errno == errno.EXDEV:
+                raise ValueError("Move this VM to this Mac’s own disk first. Images can’t run from another drive.") from None
+            raise
+        inspect_image(staged)
+        if image.libc.renamex_np(os.fsencode(staged), os.fsencode(target), image.RENAME_EXCL):
+            raise OSError(ctypes.get_errno(), "Could not add the image. Nothing was replaced.")
+    if not any(item["mac"] for item in images()):
+        select_image(target.name)
+    return target.name
 
 
 def tart_path():

@@ -51,8 +51,13 @@ import Testing
         print(json.dumps(dict(pin='b'*64, port=19992, clients=[], **extra)), flush=True)
     reply()
     for line in sys.stdin:
-        if json.loads(line)['action'] == 'invite':
+        request = json.loads(line)
+        if request['action'] == 'invite':
             reply(invitation='only-a-fixture')
+        elif request['action'] == 'share' and request['id'] == 'mac,tart':
+            reply(engines=['mac'], problem='No template')
+        elif request['action'] == 'share':
+            reply(engines=[request['id']])
         else:
             reply(expired=True)
     """
@@ -66,7 +71,19 @@ import Testing
     host.send("close")
     for _ in 0..<80 where !host.invitation.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
     #expect(host.invitation.isEmpty)
-    host.stop()
+    host.start(environment: .mac)
+    for _ in 0..<80 where host.confirmed.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(host.sharing == [.mac] && host.confirmed == [.mac])
+    // The service refuses the VM. This Mac stays on and the reason is shown.
+    host.start(environment: .tart)
+    #expect(host.sharing == [.mac, .tart])
+    for _ in 0..<80 where host.problem.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(host.sharing == [.mac] && host.problem == "No template")
+    host.turnOff(.tart)
+    #expect(host.active && !host.stopping)
+    host.problem = ""
+    host.turnOff(.mac)
+    #expect(host.stopping && host.sharing.isEmpty)
     for _ in 0..<80 where host.active { try await Task.sleep(for: .milliseconds(50)) }
     #expect(host.address.isEmpty && !host.active && host.problem.isEmpty)
 }

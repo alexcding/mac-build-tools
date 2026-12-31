@@ -20,6 +20,12 @@ MAX_PROJECT = 512 << 20
 MAX_RESULT = 128 << 20
 MAX_LOG = 8 << 20
 RESULT = "Tests.xcresult"
+# A run has a home of its own, where no certificate's key can be used, so Mac apps are signed to run locally.
+SIGNING = ["CODE_SIGN_STYLE=Manual", "CODE_SIGN_IDENTITY=-", "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER="]
+
+
+class TooLarge(ValueError):
+    pass
 
 
 class LimitedFile:
@@ -28,7 +34,7 @@ class LimitedFile:
 
     def write(self, data):
         if self.file.tell() + len(data) > self.cap:
-            raise ValueError("Transfer too large.")
+            raise TooLarge("Transfer too large.")
         return self.file.write(data)
 
 
@@ -88,8 +94,10 @@ def pack_result(root, stream):
                 with os.fdopen(os.open(entry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
                     info = os.fstat(src.fileno())
                     remaining -= info.st_size
-                    if not stat.S_ISREG(info.st_mode) or remaining < 0:
-                        raise ValueError("Invalid or oversized result.")
+                    if not stat.S_ISREG(info.st_mode):
+                        raise ValueError("Invalid result.")
+                    if remaining < 0:
+                        raise TooLarge("Oversized result.")
                     item = tarfile.TarInfo(str(entry.relative_to(root)))
                     item.size = info.st_size
                     archive.addfile(item, src)
@@ -141,7 +149,7 @@ def environment(paths):
 def validate_engine(job, engine):
     validate(job)
     if job["ios"] and engine not in (None, "tart"):
-        raise ValueError("iOS tests require Tart VM. Local Mac only runs macOS tests.")
+        raise ValueError("iOS tests require Tart VM. A Mac’s own desktop only runs macOS tests.")
 
 
 def xcode_arguments(job, paths):
@@ -157,14 +165,13 @@ def xcode_arguments(job, paths):
     if job["plan"]:
         args += ["-testPlan", job["plan"]]
     args.extend(f"{key}={path}" for key, path in paths.settings().items())
+    args.extend(SIGNING)
     return args
 
 
 def guest_image(ios):
     import vm_setup
-    folder = vm_setup.default_image()
-    if ios:
-        folder = folder.with_name("iOS.nosync")
+    folder = vm_setup.default_image().with_name("iOS.nosync") if ios else vm_setup.selected_image()
     state = vm_setup.status(folder)
     if not state["supported"] or not state["tart"] or not state["templateBytes"]:
         raise ValueError(state["issue"] or f"Prepare Tart and {folder.name} before sharing.")
@@ -188,6 +195,8 @@ def guest_command(job):
             "-resultBundlePath", vm_run.ROOT + "/" + RESULT]
     if job["plan"]:
         args.extend(["-testPlan", job["plan"]])
+    if not job["ios"]:
+        args.extend(SIGNING)
     return args
 
 
@@ -205,11 +214,48 @@ def guest_worker(job):
     root = Path.cwd().parent
     with vm_run.probe.vm_slot(True), (root / "snapshot.tar.gz").open("rb") as stream:
         with vm_run.desktop(image) as name:
-            return vm_run.run_guest(name, stream, command, "", 1800, result_dir=root / "returned")
+            stop = threading.Event()
+            if frame := os.environ.get("TESTRELAY_FRAME"):
+                import runner_records
+                threading.Thread(target=runner_records.mirror, args=(name, Path(frame), stop), daemon=True).start()
+            try:
+                return vm_run.run_guest(name, stream, command, "", 1800, result_dir=root / "returned")
+            finally:
+                stop.set()
 
 
-def run_child(args, root, env, cancelled, limit=1800, *, tart=False):
+def wait_for_vm(cancelled, record=None, limit=None):
+    """Wait before the VM worker starts, so waiting is not counted as build time."""
+    import vm_probe
+    if vm_probe.vm_free():
+        return
+    print("Waiting for the VM. It is in use on this Mac.", file=sys.stderr, flush=True)
+    if record:
+        record.phase("Waiting")
+    deadline = time.monotonic() + limit if limit else None
+    while not vm_probe.vm_free():
+        if cancelled():
+            raise InterruptedError("Run cancelled.")
+        if deadline and time.monotonic() >= deadline:
+            raise ValueError("The VM on the host is in use. Stop it in Mac Build Tools there, or try again later.")
+        time.sleep(0.5)
+
+
+def run_child(args, root, env, cancelled, limit=1800, *, tart=False, watch=None):
     deadline = time.monotonic() + limit
+    seen = 0
+
+    def follow():
+        # The child owns this file's offset. Read beside it.
+        # One piece at a time, so endless output cannot hold off the checks below.
+        nonlocal seen
+        data = os.pread(log.fileno(), min(1 << 20, MAX_LOG - seen), seen) if watch and seen < MAX_LOG else b""
+        seen += len(data)
+        if watch:
+            # Empty while Xcode is quiet, as it is for all a scheme's scripts do before the build.
+            watch(data)
+        return bool(data)
+
     with tempfile.TemporaryFile(dir=root) as log:
         child = sp.Popen(args, cwd=root / "project", env=env, stdin=sp.PIPE if tart else sp.DEVNULL,
                          stdout=log, stderr=sp.STDOUT, start_new_session=True)
@@ -221,6 +267,7 @@ def run_child(args, root, env, cancelled, limit=1800, *, tart=False):
                     raise TimeoutError("Xcode exceeded the test deadline.")
                 if os.fstat(log.fileno()).st_size > MAX_LOG:
                     raise ValueError("Xcode output exceeded 8 MiB.")
+                follow()
                 time.sleep(0.15)
         finally:
             if tart:
@@ -231,6 +278,8 @@ def run_child(args, root, env, cancelled, limit=1800, *, tart=False):
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(child.pid, signal.SIGKILL)
             child.wait()
+        while follow():
+            pass
         log.seek(0)
         output = log.read(MAX_LOG + 1)
         if len(output) > MAX_LOG:
@@ -246,8 +295,10 @@ def check_summary(path, env):
         raise ValueError("Xcode did not confirm any passing tests.")
 
 
-def run_job(job, source, output, parent, cancelled, *, overrides=None, journal=None, tart=False, local=False):
+def run_job(job, source, output, parent, cancelled, *, overrides=None, journal=None, tart=False, local=False,
+            record=None):
     validate_engine(job, "tart" if tart else "mac")
+    follow = {"watch": record.feed} if record else {}
     with locations.session(parent, overrides or {}, journal or parent / "pending-folders.json") as paths:
         root = paths.root
         project = root / "project"
@@ -263,10 +314,15 @@ def run_job(job, source, output, parent, cancelled, *, overrides=None, journal=N
             source.seek(0)
             with (root / "snapshot.tar.gz").open("xb") as archive:
                 shutil.copyfileobj(source, archive)
+            # With the test's own 30 minutes, this stays within the host's limit for one job.
+            wait_for_vm(cancelled, record, None if local else 600)
             env = installed_environment()
+            if record:
+                env["TESTRELAY_FRAME"] = str(record.frame)
+                record.phase("Starting VM")
             args = [sys.executable, "-IB", str(Path(__file__).with_name("network.py")),
                     "_guest", json.dumps(job)]
-            code, log = run_child(args, root, env, cancelled, tart=True)
+            code, log = run_child(args, root, env, cancelled, tart=True, **follow)
             root = root / "returned"
         else:
             env = environment(paths)
@@ -275,10 +331,18 @@ def run_job(job, source, output, parent, cancelled, *, overrides=None, journal=N
                 disposable.snapshot(disposable.sources(), paths.home)
             if cancelled():
                 raise InterruptedError("Run cancelled.")
-            code, log = run_child(xcode_arguments(job, paths), root, env, cancelled)
+            if record:
+                record.phase("Building")
+            code, log = run_child(xcode_arguments(job, paths), root, env, cancelled, **follow)
         result = root / RESULT
         if result.exists():
-            pack_result(root, output)
+            try:
+                pack_result(root, output)
+            except TooLarge:
+                # The outcome and the log still count. Only the bundle stays behind.
+                output.seek(0)
+                output.truncate()
+                log = log[:MAX_LOG-128] + b"\nThe Xcode result was over 128 MiB and was not kept. See the log above.\n"
         if code == 0:
             try:
                 check_summary(result, env)

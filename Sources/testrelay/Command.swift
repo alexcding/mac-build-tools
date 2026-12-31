@@ -84,7 +84,7 @@ struct TestRequest {
         var command = ["/usr/bin/xcodebuild", path.pathExtension == "xcodeproj" ? "-project" : "-workspace",
                        project, "-scheme", scheme]
         if let plan { command += ["-testPlan", plan] }
-        guard phone == nil else { throw Failure("iOS tests require Tart VM. Use testrelay test --engine tart.") }
+        guard phone == nil else { throw Failure("iOS tests require Tart VM. Use mbt test --environment tart.") }
         command += ["-destination", "platform=macOS", "-parallel-testing-enabled", "NO"]
         if let output {
             results = URL(fileURLWithPath: output)

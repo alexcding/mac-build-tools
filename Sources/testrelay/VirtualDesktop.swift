@@ -90,7 +90,11 @@ final class VirtualDesktop: NSObject, ObservableObject, NSWindowDelegate {
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler { [weak self] in
-                if self?.guest != nil { NSApp.terminate(nil); return }
+                if self?.guest != nil {
+                    // Not from this main queue block, which would hold up the tasks that stop the VM.
+                    RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+                    return
+                }
                 self?.end()
                 exit(128 + number)
             }

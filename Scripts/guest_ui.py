@@ -1,7 +1,9 @@
 """Mac desktop controls, transported only through a running guest's virtio socket."""
+import contextlib
 import json
 from pathlib import Path
 import subprocess as sp
+import threading
 
 if __package__:
     from . import vm_probe as probe, vm_run as runner
@@ -75,17 +77,47 @@ def prepare(vm):
            input=source, check=True, timeout=150)
 
 
+def bounded(args, data, *, limit, timeout):
+    """Tests can replace the guest's helper, so never hold more of its output than the limit."""
+    child = sp.Popen(args, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL)
+    late = threading.Event()
+
+    def expire():
+        late.set()
+        child.kill()
+
+    timer = threading.Timer(timeout, expire)
+    timer.start()
+    try:
+        with contextlib.suppress(BrokenPipeError):
+            child.stdin.write(data)
+            child.stdin.close()
+        output = child.stdout.read(limit + 1)
+        if len(output) > limit:
+            child.kill()
+        child.wait()
+    finally:
+        timer.cancel()
+        child.kill()
+        child.stdout.close()
+        child.wait()
+    if late.is_set():
+        raise sp.TimeoutExpired(args, timeout)
+    return sp.CompletedProcess(args, child.returncode, output)
+
+
 def perform(vm, action, arguments):
     request = json.dumps(dict(action=action, **arguments)).encode()
-    result = sp.run([probe.TART, "exec", "-i", vm, "/usr/bin/env", "TESTRELAY_VM=1",
-                     runner.ROOT + "/desktop/GuestDesktop"], input=request,
-                    stdout=sp.PIPE, stderr=sp.PIPE, timeout=30)
+    result = bounded([probe.TART, "exec", "-i", vm, "/usr/bin/env", "TESTRELAY_VM=1",
+                      runner.ROOT + "/desktop/GuestDesktop"], request, limit=4 << 20, timeout=30)
+    if len(result.stdout) > 4 << 20:
+        return "Invalid guest screenshot.", True
     if result.returncode:
         detail = result.stdout[:512].decode(errors="replace").strip()
         return detail or "Could not reach the guest desktop.", True
     if action == "desktop_screenshot":
         data = result.stdout
-        if len(data) > 4 << 20 or not data.startswith(b"\xff\xd8\xff") or not data.endswith(b"\xff\xd9"):
+        if not data.startswith(b"\xff\xd8\xff") or not data.endswith(b"\xff\xd9"):
             return "Invalid guest screenshot.", True
         return data, False
     return "OK", False

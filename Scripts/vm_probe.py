@@ -54,6 +54,18 @@ def vm_slot(low_memory):
         yield
 
 
+def vm_free():
+    """Whether vm_slot(True) could start now."""
+    directory = Path.home() / "Library/Caches/org.testrelay.desktop"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with os.fdopen(os.open(directory / "vm-probe.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+b") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+
 def probe_root():
     return ROOT / "Probe" if (ROOT / "Probe").is_dir() else ROOT / "Examples/Probe"
 
