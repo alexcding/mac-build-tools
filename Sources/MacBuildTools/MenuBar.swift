@@ -103,6 +103,8 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
     let monitor = ActivityMonitor()
+    /// The app's own menu, which also has this, is not there without a window.
+    var updates: (() -> Void)?
     private(set) lazy var windows = SessionWindows(monitor: monitor)
     private var clock: Task<Void, Never>?
     private let desktop: VirtualDesktop
@@ -177,6 +179,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         menu.addItem(ActionItem(desktop.background ? "Show Preview" : "Open Window", open))
         if sent != nil { menu.addItem(ActionItem("Settings…", key: ",") { [show] in show(.settings) }) }
+        if let updates { menu.addItem(ActionItem("Check for Updates…", updates)) }
         menu.addItem(ActionItem("Quit", key: "q") { NSApp.terminate(nil) })
     }
 
@@ -216,7 +219,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
             return
         }
         custom("Use \(used.id)", UseItem(name: used.id, detail: macs.kinds, on: macs.on, enabled: !macs.changing, choose: { [weak self] in self?.choose(sent) }) { macs.use($0 ? used.id : nil) })
-        custom(macs.explanation, NoteItem(macs.problem.isEmpty ? macs.explanation : macs.problem, problem: !macs.problem.isEmpty))
+        if !macs.problem.isEmpty { custom(macs.problem, NoteItem(macs.problem)) }
         let projects = SentProject.list(macs, sent.store)
         if !projects.isEmpty { menu.addItem(.separator()) }
         for project in projects {
@@ -288,7 +291,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     DispatchQueue.main.async { run() }
 }
 
-private let menuWidth = 340.0
+private let menuWidth = 264.0
 
 @MainActor private func sized(_ view: NSView, _ height: CGFloat, _ parts: [NSView]) {
     view.frame = NSRect(x: 0, y: 0, width: menuWidth, height: height)
@@ -305,9 +308,34 @@ private let menuWidth = 340.0
     return view
 }
 
+/// A menu's window is never the key one, where the system draws its own switch gray although it is on.
+final class MenuSwitch: NSButton {
+    init() {
+        super.init(frame: .zero)
+        setButtonType(.toggle)
+        title = ""
+        isBordered = false
+        setAccessibilityRole(.checkBox)
+        setAccessibilitySubrole(.switch)
+        widthAnchor.constraint(equalToConstant: 38).isActive = true
+        heightAnchor.constraint(equalToConstant: 22).isActive = true
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let on = state == .on, track = NSRect(x: bounds.midX - 19, y: bounds.midY - 11, width: 38, height: 22)
+        NSGraphicsContext.current?.cgContext.setAlpha(isEnabled ? 1 : 0.5)
+        (on ? NSColor.controlAccentColor : NSColor.labelColor.withAlphaComponent(0.2)).setFill()
+        NSBezierPath(roundedRect: track, xRadius: 11, yRadius: 11).fill()
+        NSColor.white.setFill()
+        NSBezierPath(ovalIn: NSRect(x: on ? track.maxX - 20 : track.minX + 2, y: track.minY + 2, width: 18, height: 18)).fill()
+    }
+}
+
 /// The Mac that is used, and its switch.
 final class UseItem: NSView {
-    let toggle = NSSwitch()
+    let toggle = MenuSwitch()
     private let choose: () -> Void
     private let turn: (Bool) -> Void
 
@@ -340,13 +368,13 @@ final class UseItem: NSView {
     override func mouseUp(with event: NSEvent) { after(self, choose) }
 }
 
-/// A few quiet lines under the switch.
+/// What went wrong, under the switch.
 final class NoteItem: NSView {
-    init(_ text: String, problem: Bool) {
+    init(_ text: String) {
         super.init(frame: .zero)
         let label = NSTextField(wrappingLabelWithString: text)
         label.font = .systemFont(ofSize: 11.5)
-        label.textColor = problem ? .systemRed : .secondaryLabelColor
+        label.textColor = .systemRed
         label.isSelectable = false
         label.preferredMaxLayoutWidth = menuWidth - 30
         sized(self, ceil(label.sizeThatFits(NSSize(width: menuWidth - 30, height: 200)).height) + 10, [label])
@@ -394,18 +422,29 @@ final class ProjectRow: NSView {
 
 private final class WordButton: NSButton {
     private let run: () -> Void
+    private let prominent: Bool
     init(_ title: String, _ prominent: Bool, _ run: @escaping () -> Void) {
         self.run = run
+        self.prominent = prominent
         super.init(frame: .zero)
-        self.title = title
-        bezelStyle = .push
+        attributedTitle = NSAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: prominent ? NSColor.white : .labelColor])
+        isBordered = false
         toolTip = title
-        if prominent { bezelColor = .controlAccentColor }
+        widthAnchor.constraint(equalToConstant: ceil(attributedTitle.size().width) + 20).isActive = true
+        heightAnchor.constraint(equalToConstant: 24).isActive = true
         target = self
         action = #selector(press)
     }
     required init?(coder: NSCoder) { fatalError() }
     @objc private func press() { run() }
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
+
+    // Drawn here for the same reason as the switch.
+    override func draw(_ dirtyRect: NSRect) {
+        (prominent ? NSColor.controlAccentColor.withAlphaComponent(isHighlighted ? 0.8 : 1) : NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.18 : 0.09)).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        super.draw(dirtyRect)
+    }
 }
 
 /// A small square button with a symbol.
@@ -423,8 +462,8 @@ private final class RowButton: NSButton {
         setAccessibilityLabel(title)
         target = self
         action = #selector(press)
-        widthAnchor.constraint(equalToConstant: 28).isActive = true
-        heightAnchor.constraint(equalToConstant: 28).isActive = true
+        widthAnchor.constraint(equalToConstant: 24).isActive = true
+        heightAnchor.constraint(equalToConstant: 24).isActive = true
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited], owner: self))
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -438,7 +477,7 @@ private final class RowButton: NSButton {
     override func draw(_ dirtyRect: NSRect) {
         let lit = isEnabled && (over || isHighlighted)
         (lit ? NSColor.controlAccentColor : .quaternaryLabelColor).withAlphaComponent(lit ? (isHighlighted ? 0.8 : 1) : 0.1).setFill()
-        NSBezierPath(roundedRect: NSRect(x: bounds.midX - 14, y: bounds.midY - 14, width: 28, height: 28), xRadius: 7, yRadius: 7).fill()
+        NSBezierPath(roundedRect: NSRect(x: bounds.midX - 12, y: bounds.midY - 12, width: 24, height: 24), xRadius: 6, yRadius: 6).fill()
         contentTintColor = lit ? .white : isEnabled ? .labelColor : .tertiaryLabelColor
         super.draw(dirtyRect)
     }

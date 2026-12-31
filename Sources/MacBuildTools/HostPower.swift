@@ -117,6 +117,7 @@ final class HostPower: ObservableObject {
                 panel.hasShadow = false
                 panel.ignoresMouseEvents = true
                 panel.hidesOnDeactivate = false
+                panel.canHide = false
                 panel.level = .screenSaver
                 panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
                 panel.orderFrontRegardless()

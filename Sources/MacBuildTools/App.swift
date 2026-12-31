@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Virtualization
 
 @MainActor
 final class Console: ObservableObject {
@@ -481,6 +482,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let store = RunStore()
     private let macs = PairedMacs()
     private var termination: DispatchSourceSignal?
+    private var closing: NSObjectProtocol?
+    private var asked = false
     var displayOverride: DisplayPolicy?
     var menuOnly = false
     var updated = false
@@ -509,6 +512,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let resolution = ViewerResolution(rawValue: sender.tag) {
             desktop.resolution = resolution
         }
+    }
+
+    @objc func closeWindow() {
+        // Pressed in a VM's screen, it is the VM's.
+        if let screen = NSApp.keyWindow?.firstResponder as? VZVirtualMachineView, let event = NSApp.currentEvent, event.type == .keyDown { screen.keyDown(with: event) }
+        else { NSApp.keyWindow?.performClose(nil) }
     }
 
     @objc func toggleViewer() {
@@ -560,9 +569,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.request.page = page
             self?.showDashboard()
         }) { [weak self] in self?.showDashboard() }
+        if !previewOnly { menuBar?.updates = { [updater] in updater.check() } }
         if previewOnly {
             desktop.open(extended: extended, unitPreview: unitPreview)
-        } else if !menuOnly { showDashboard() }
+        } else {
+            // Its Dock icon is there with a window, and goes with the last one.
+            closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { _ in
+                DispatchQueue.main.async { MainActor.assumeIsolated { Self.leaveDock() } }
+            }
+            if asked || (!menuOnly && !Self.startedAtLogin) { showDashboard() }
+        }
+    }
+
+    private static var startedAtLogin: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent, event.eventID == kAEOpenApplication else { return false }
+        return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+
+    static func leaveDock() {
+        // A hidden app's windows say they are not visible.
+        guard NSApp.activationPolicy() == .regular, !NSApp.isHidden, !NSApp.windows.contains(where: { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }) else { return }
+        // Hiding gives the keyboard back to the app used before.
+        if NSApp.isActive { NSApp.hide(nil) }
+        NSApp.setActivationPolicy(.accessory)
     }
 
     /// mac-build-tools://run/ID opens that run's page. It starts nothing.
@@ -570,7 +599,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let url = urls.first(where: { $0.scheme == "mac-build-tools" && $0.host() == "run" }),
               let id = UUID(uuidString: url.lastPathComponent) else { return }
         request.page = .run(id.uuidString)
-        showDashboard()
+        // A link that starts the app comes before it is ready, which then shows the window.
+        if menuBar == nil { asked = true } else { showDashboard() }
     }
 
     func showDashboard() {
@@ -634,7 +664,8 @@ func launchApp(menuOnly: Bool = false, displayOverride: DisplayPolicy? = nil, pr
     delegate.checkDisplay = checkDisplay
     delegate.script = script
     app.delegate = delegate
-    app.setActivationPolicy(menuOnly || checkDisplay || unitPreview || isolated || background ? .accessory : .regular)
+    // Its window brings the Dock icon.
+    app.setActivationPolicy(previewOnly && !unitPreview && !isolated && !background && !checkDisplay ? .regular : .accessory)
     let menu = NSMenu()
     let main = menu.addItem(withTitle: "Mac Build Tools", action: nil, keyEquivalent: "")
     let submenu = NSMenu()
@@ -644,6 +675,13 @@ func launchApp(menuOnly: Bool = false, displayOverride: DisplayPolicy? = nil, pr
     }
     submenu.addItem(withTitle: "Quit Mac Build Tools", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     main.submenu = submenu
+    let filing = menu.addItem(withTitle: "File", action: nil, keyEquivalent: "")
+    let file = NSMenu(title: "File")
+    file.addItem(withTitle: "Close Window", action: #selector(AppDelegate.closeWindow), keyEquivalent: "w").target = delegate
+    filing.submenu = file
+    // A viewer's window belongs to the desktop in it, which has shortcuts of its own.
+    filing.isHidden = previewOnly || background || checkDisplay || isolated
+    if filing.isHidden { file.removeAllItems() }
     let editing = menu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "")
     let edit = NSMenu(title: "Edit")
     for (name, key) in [("Cut", "x"), ("Copy", "c"), ("Paste", "v"), ("Select All", "a")] {

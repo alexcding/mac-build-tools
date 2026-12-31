@@ -111,6 +111,14 @@ final class InputSurface: NSView, NSTextViewDelegate {
         desktop?.sendKey(event)
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // Close Window is for this app's own windows. In a viewer it is the key of the app shown there.
+        guard selected, event.type == .keyDown, window?.isKeyWindow == true, window?.firstResponder === self,
+              event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "w" else { return super.performKeyEquivalent(with: event) }
+        desktop?.sendKey(event)
+        return true
+    }
+
     func releaseInput() {
         closeEditor()
         selected = false

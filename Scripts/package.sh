@@ -38,12 +38,13 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>MacBuildTools</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
-<key>CFBundleShortVersionString</key><string>0.3.7</string>
-<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleShortVersionString</key><string>0.3.8</string>
+<key>CFBundleVersion</key><string>9</string>
 <key>SUPublicEDKey</key><string>s1sIo61wu5u5Nt5Uh4lZ+U9agpNBNxGNrj/bUyMYyAQ=</string>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.alexcding.macbuildtools</string>
 <key>CFBundleURLSchemes</key><array><string>mac-build-tools</string></array></dict></array>
 <key>NSHighResolutionCapable</key><true/>
+<key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSLocalNetworkUsageDescription</key><string>Advertise this Mac as a test runner and discover nearby Mac Build Tools runners you can pair with.</string>
 <key>NSBonjourServices</key><array><string>_macbuildtools._tcp</string></array>

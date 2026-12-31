@@ -173,7 +173,7 @@ private var processStart: Double {
     var opened: [Dashboard.Page?] = []
     let bar = MenuBar(desktop: VirtualDesktop(), sent: .init(macs: used, store: store, cache: cache), running: { store.running.filter { $0.sender == nil } }, show: { opened.append($0) }, open: {})
     bar.menuNeedsUpdate(bar.menu)
-    #expect(bar.menu.items.prefix(7).map(\.title) == ["Use mini", used.explanation, "", "Cascade", "Fieldnotes", "Orbit", "Tiny"])
+    #expect(bar.menu.items.prefix(6).map(\.title) == ["Use mini", "", "Cascade", "Fieldnotes", "Orbit", "Tiny"])
     #expect(bar.menu.items.suffix(3).map(\.title) == ["Open Window", "Settings…", "Quit"])
     bar.menu.performActionForItem(at: bar.menu.items.count - 2)
     #expect(opened == [.settings])

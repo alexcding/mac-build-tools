@@ -85,6 +85,9 @@ every line the switch adds: one hook in `~/.claude/settings.json` and `~/.codex/
 it off removes only those. Restart sessions that are already open. Codex asks you to trust the hook first. To let an agent run something here once,
 tell it to put `MBT_LOCAL=1` before the command.
 
+The app stays in the menu bar. Its Dock icon is there only while a window is open: close the window and it keeps working. **Quit** in the menu ends it.
+With **Settings → Open at login** it starts without a window.
+
 ### Projects
 
 A project appears in the list by itself the first time its work is sent. All worktrees of a repository are one project. Its page shows the open app,

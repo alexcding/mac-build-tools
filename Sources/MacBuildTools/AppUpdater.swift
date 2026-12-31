@@ -69,7 +69,7 @@ import Sparkle
         NSWorkspace.shared.open(URL(string: "https://github.com/alexcding/mac-build-tools/releases/latest")!)
     }
 
-    @objc private func check() {
+    @objc func check() {
         guard let controller else { releases(); return }
         controller.checkForUpdates(nil)
     }
