@@ -360,13 +360,17 @@ class Host:
                 raise ValueError("Invalid settings.")
             changes = dict(changes)
             # Check everything before changing anything.
-            tart, display = changes.pop("tart", None), changes.pop("display", None)
+            tart, display, update = changes.pop("tart", None), changes.pop("display", None), changes.pop("update", None)
             for name, value in changes.items():
                 options.check(name, value)
             if tart not in (None, True, False):
                 raise ValueError("Choose on or off for tart.")
             if display not in (None, "system", "computer", "display", "dim"):
                 raise ValueError("Choose system, computer, display or dim for display.")
+            if update not in (None, True):
+                raise ValueError("Choose on for update.")
+            if update and self.app.get("updates", "off") == "off":
+                raise ValueError("Mac Build Tools can’t update itself there.")
             if tart is False and self.engines == {"tart"}:
                 raise ValueError("Tart VM is the only one on there. Turning it off would end the connection.")
             if changes:
@@ -378,7 +382,9 @@ class Host:
             if display:
                 self.app["display"] = display
                 self.publish(display=display)
-            options.log(self.folder, client["name"], ", ".join(
+            if update:
+                self.publish(update=True)
+            options.log(self.folder, client["name"], ", ".join("Asked for the newest version" if name == "update" else
                 f"{name} = {'on' if value is True else 'off' if value is False else value}" for name, value in request["changes"].items()))
         if clear:
             self.clear()

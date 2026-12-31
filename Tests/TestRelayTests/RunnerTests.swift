@@ -88,6 +88,62 @@ import Testing
     #expect(host.address.isEmpty && !host.active && host.problem.isEmpty)
 }
 
+@Test @MainActor func acceptWorkStaysOnUntilThePersonTurnsItOff() async throws {
+    let name = "testrelay-tests-accept"
+    forget(name)
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { forget(name) }
+    func saved() -> [String] { defaults.stringArray(forKey: "acceptsWork") ?? [] }
+    #expect(NetworkRunner(defaults: defaults).wanted.isEmpty)
+    defaults.set(["mac", "gone"], forKey: "acceptsWork")
+    let host = NetworkRunner(defaults: defaults)
+    #expect(host.wanted == [.mac])
+    // The service fails at first, as before the network is up, and is tried again.
+    var starts = 0
+    host.begin = { _ in
+        starts += 1
+        host.launch(host: "host.local", args: ["-IBc", starts == 1 ? "raise SystemExit('No network')" : "import sys; sys.stdin.read()"], interface: .max)
+    }
+    host.resume()
+    for _ in 0..<60 where host.active { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(host.problem == "No network\n" && saved() == ["mac", "gone"])
+    for _ in 0..<160 where starts < 2 { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(starts == 2 && host.active)
+    // Quitting is not turning it off.
+    host.stop()
+    for _ in 0..<60 where host.active { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(host.wanted == [.mac] && NetworkRunner(defaults: defaults).wanted == [.mac])
+    host.turnOff()
+    #expect(NetworkRunner(defaults: defaults).wanted.isEmpty)
+    host.resume()
+    #expect(starts == 2 && !host.active)
+}
+
+@Test @MainActor func hookChangesAreShown() async throws {
+    let _ = NSApplication.shared
+    let data = try await Task.detached { try RunnerDiscovery.output(["agents", "--show"]) }.value
+    let text = String(decoding: data, as: UTF8.self)
+    #expect(!text.isEmpty)
+    let view = NSHostingView(rootView: HookSheet(changes: .init(text: text)).background(Color.page))
+    view.frame = CGRect(origin: .zero, size: view.fittingSize)
+    view.layoutSubtreeIfNeeded()
+    #expect(view.fittingSize == CGSize(width: 640, height: 520))
+    if let folder = ProcessInfo.processInfo.environment["TESTRELAY_PAGES"] {
+        let picture = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: picture)
+        try picture.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder + "/hook.png"))
+    }
+}
+
+@Test @MainActor func anUpdatedAppComesBackQuietlyOnce() throws {
+    let name = "testrelay-tests-updated"
+    forget(name)
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { forget(name) }
+    defaults.set(true, forKey: "updatedItself")
+    #expect(AppUpdater.cameBack(defaults) && !AppUpdater.cameBack(defaults))
+}
+
 @Test func runnerLocationsSaveAndResetWithoutTouchingSelectedFolder() throws {
     try Workspace.withTemporaryRoot { tmp in
         let file = tmp.root.appendingPathComponent("Network/locations.json")

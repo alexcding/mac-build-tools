@@ -3,9 +3,21 @@ import SwiftUI
 
 extension NSWindow {
     @MainActor func showSession() {
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        NSApp.unhide(nil)
         if isMiniaturized { deminiaturize(nil) }
         makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        // The menu bar's menu is used from another app, and macOS turns down the milder request there.
+        orderFrontRegardless()
+        NSApp.activate(ignoringOtherApps: true)
+        // An app that was only in the menu bar can take the front once it is in the Dock.
+        Task {
+            for _ in 0..<5 {
+                try? await Task.sleep(for: .milliseconds(60))
+                if NSApp.isActive { return }
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
     }
 }
 

@@ -103,6 +103,38 @@ class OptionsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "only one"):
             network.manage(peer, {"tart": False})
 
+    def test_an_admin_updates_it_from_another_mac(self):
+        peer = self.pair()
+        with self.assertRaisesRegex(ValueError, "cannot change settings"):
+            network.manage(peer, {"update": True})
+        self.give(peer, "admin")
+        with self.assertRaisesRegex(ValueError, "itself there"):
+            network.manage(peer, {"update": True})
+        with self.assertRaisesRegex(ValueError, "Update it there once"):
+            network.update(peer, "mini")
+        self.host.command("app", '{"version": "0.3.5", "updates": "on"}')
+        with self.assertRaisesRegex(ValueError, "Choose on"):
+            network.manage(peer, {"update": False})
+        network.manage(peer, {"update": True})
+        self.assertTrue(any(update.get("update") for update in self.updates))
+        self.assertEqual(network.manage(peer)["changes"][0]["what"], "Asked for the newest version")
+        # It waits for a run, restarts, and is back with another version.
+        ask, steps = network.manage, iter([dict(version="0.3.5", updates="Waiting to install 0.3.6"), None, {}, dict(version="0.3.6", updates="on")])
+
+        def look(peer, changes=None):
+            if changes:
+                return ask(peer, changes)
+            if look.first:
+                look.first = False
+                return ask(peer)
+            if (app := next(steps)) is None:
+                raise ConnectionRefusedError
+            return {"app": app}
+        look.first = True
+        with patch.object(network, "manage", look), patch.object(network.time, "sleep"):
+            self.assertEqual(network.update(peer, "mini"), 0)
+        self.assertIsNone(next(steps, None))
+
     def test_command_line_values(self):
         self.assertEqual(options.parse(["jobs=4", "cache=off", "wait=on", "display=dim"]),
                          dict(jobs=4, cache=False, wait=True, display="dim"))

@@ -56,7 +56,7 @@ func main(_ args: [String]) throws -> Int32 {
         try RunnerDiscovery.cli(["_hosts", RunnerDiscovery.browse()])
     case "test" where args.contains("--user") || args.contains("--result"):
         return try TestRequest(Array(args.dropFirst())).execute()
-    case "test", "locations", "pair", "remote", "forget", "mirror", "options", "agents", "_agent-hook":
+    case "test", "locations", "pair", "remote", "forget", "mirror", "options", "update", "agents", "_agent-hook":
         try RunnerDiscovery.cli(args)
     case "vm":
         try launchVMCommand(Array(args.dropFirst()))

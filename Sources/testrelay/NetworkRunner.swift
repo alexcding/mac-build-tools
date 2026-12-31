@@ -156,6 +156,8 @@ final class RunnerAdvertisement {
         /// An admin on another Mac changed what is on, or how this Mac sleeps.
         var applied: Bool?
         var display: String?
+        /// An admin on another Mac asked for the newest version.
+        var update: Bool?
     }
     @Published var clients: [Client] = []
     @Published var address = ""
@@ -165,11 +167,19 @@ final class RunnerAdvertisement {
     /// What the person turned on, and what the service says is on.
     @Published private(set) var sharing: Set<RelayDestination> = []
     @Published private(set) var confirmed: Set<RelayDestination> = []
+    /// What stays on across restarts, until the person turns it off. Nothing else changes it: not quitting, and no failure.
+    @Published private(set) var wanted: Set<RelayDestination> = []
+    private let defaults: UserDefaults?
+    /// Tests put their own service here.
+    var begin: ((RelayDestination) -> Void)?
+    private var retry: Task<Void, Never>?
+    private var failures = 0
     @Published var invitation = ""
     @Published var copied = false
     /// What paired Macs are told about this app, and what an admin there may set.
     var about: () -> [String: String] = { [:] }
     var setDisplay: (DisplayPolicy) -> Void = { _ in }
+    var update: () -> Void = {}
     private let service = RunnerAdvertisement()
     private var input: FileHandle?
     private var helper: Process?
@@ -177,10 +187,51 @@ final class RunnerAdvertisement {
     private var expiry: Task<Void, Never>?
     private var assertion: NSObjectProtocol?
 
+    /// Without defaults nothing is remembered.
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        wanted = Set((defaults?.stringArray(forKey: "acceptsWork") ?? []).compactMap(RelayDestination.init))
+    }
+
+    private func remember(_ next: Set<RelayDestination>) {
+        wanted = next
+        defaults?.set(next.map(\.rawValue).sorted(), forKey: "acceptsWork")
+    }
+
+    /// Turns on what was on when the app last ran.
+    func resume() {
+        for environment in RelayDestination.allCases where wanted.contains(environment) && !sharing.contains(environment) {
+            if let begin { begin(environment) } else { start(environment: environment) }
+        }
+        if !active { again() }
+    }
+
+    /// The network may not be up yet after a restart, and the service can end by itself.
+    private func again() {
+        guard !wanted.isEmpty, retry == nil else { return }
+        failures += 1
+        let wait = min(5 * failures, 60)
+        retry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+            self?.retry = nil
+            if let self, !self.active || !self.wanted.isSubset(of: self.sharing) { self.resume() }
+        }
+    }
+
     /// One service shares both. Its pairings and address stay the same.
     func turnOff(_ environment: RelayDestination) {
+        remember(wanted.subtracting([environment]))
         guard sharing.contains(environment) else { return }
         if sharing.count == 1 { stop() } else { share(sharing.subtracting([environment])) }
+    }
+
+    /// Turned off by the person, and still off after a restart.
+    func turnOff() {
+        remember([])
+        retry?.cancel()
+        retry = nil
+        problem = ""
+        stop()
     }
 
     private func share(_ next: Set<RelayDestination>) {
@@ -190,7 +241,13 @@ final class RunnerAdvertisement {
 
     /// Turned on by the person. The last one is also where `mbt test` runs here.
     func accept(_ environment: RelayDestination) {
-        do { try environment.save(); start(environment: environment) } catch { problem = error.localizedDescription }
+        do {
+            try environment.save()
+            remember(wanted.union([environment]))
+            failures = 0
+            start(environment: environment)
+            if !active { again() }
+        } catch { problem = error.localizedDescription }
     }
 
     func start(environment: RelayDestination) {
@@ -261,6 +318,7 @@ final class RunnerAdvertisement {
                 }
                 try service.start(host: host, port: update.port, pin: update.pin, interface: interface)
                 address = "\(host):\(update.port)"
+                failures = 0
                 describe()
                 assertion = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled],
                                                                    reason: "Hosting Mac Build Tools tests")
@@ -272,8 +330,13 @@ final class RunnerAdvertisement {
         }
         clients = update.clients
         if let engines = update.engines { confirmed = Set(engines.compactMap(RelayDestination.init)) }
-        if let text = update.problem { problem = text; sharing = confirmed }
-        if update.applied == true { sharing = confirmed }
+        if let text = update.problem {
+            problem = text
+            sharing = confirmed
+            if !wanted.isSubset(of: sharing) { again() }
+        }
+        if update.applied == true { sharing = confirmed; remember(confirmed) }
+        if update.update == true { self.update() }
         if let display = DisplayPolicy.allCases.first(where: { $0.key == update.display }) { setDisplay(display) }
         if update.expired == true { clearInvitation() }
         if let value = update.invitation {
@@ -334,6 +397,7 @@ final class RunnerAdvertisement {
     }
 
     private func ended(_ detail: String) {
+        let failed = !stopping || !problem.isEmpty
         if !stopping { problem = detail.isEmpty ? "The runner stopped." : String(detail.prefix(350)) }
         stop()
         if let assertion { ProcessInfo.processInfo.endActivity(assertion) }
@@ -343,5 +407,6 @@ final class RunnerAdvertisement {
         address = ""
         active = false
         stopping = false
+        if failed { again() }
     }
 }

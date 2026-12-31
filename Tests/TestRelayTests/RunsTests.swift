@@ -159,13 +159,16 @@ private var processStart: Double {
         try renderer.nsImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init)?.representation(using: .png, properties: [:])?
             .write(to: URL(fileURLWithPath: "\(output)/tart-art.png"))
     }
-    let bar = MenuBar(desktop: VirtualDesktop(), sent: .init(projects: sent, macs: PairedMacs(directory: peers), store: store, cache: cache),
-                      running: { store.running }, open: {})
+    var opened: [Dashboard.Page?] = []
+    let bar = MenuBar(desktop: VirtualDesktop(), sent: .init(macs: PairedMacs(directory: peers), store: store, cache: cache),
+                      running: { store.running }, show: { opened.append($0) }, open: {})
     bar.menuNeedsUpdate(bar.menu)
-    #expect(bar.menu.items.prefix(7).map(\.title) == ["mini", "Cascade", "Orbit", "Cascade", "", "This Mac", "Build Cache"] && bar.menu.items.last?.title == "Quit")
+    for index in [0, 3] { bar.menu.performActionForItem(at: index) }
+    #expect(opened == [.here(.projects), .mac("mini", .projects)])
+    #expect(bar.menu.items.prefix(6).map(\.title) == ["This Mac", "Build Cache", "", "mini", "Cascade", "Cascade"] && bar.menu.items.last?.title == "Quit")
     let rows = bar.menu.items.compactMap { $0.view as? ProjectRow }
-    #expect(rows.map(\.titles) == [["Show Window", "Stop"], ["Run on mini", "Test on mini"], ["Show Window", "Stop"]])
-    // One from another branch has a row of its own, there and in the window.
+    #expect(rows.map(\.titles) == [["Show Window", "Stop"], ["Show Window", "Stop"]])
+    // One from another branch has a row of its own in the window.
     #expect(sent.others(store.running, on: "mini", beside: sent.projects).map(\.id) == ["BUILD"])
     if let output = ProcessInfo.processInfo.environment["TESTRELAY_PAGES"] {
         for (index, row) in rows.enumerated() {
@@ -175,9 +178,9 @@ private var processStart: Double {
             try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(output)/row\(index).png"))
         }
     }
-    let unset = MenuBar(desktop: VirtualDesktop(), sent: .init(projects: noProjects, macs: PairedMacs(directory: peers), store: store, cache: none), running: { [] }, open: {})
+    let unset = MenuBar(desktop: VirtualDesktop(), sent: .init(macs: PairedMacs(directory: peers), store: store, cache: none), running: { [] }, open: {})
     unset.menuNeedsUpdate(unset.menu)
-    #expect(unset.menu.items[1].title == "Add a Project…")
+    #expect(unset.menu.items.prefix(4).map(\.title) == ["This Mac", "Build Cache", "", "mini"])
     for (name, page) in pages {
         for (suffix, size, look) in [("", CGSize(width: 1120, height: 740), NSAppearance.Name.aqua), ("-small", CGSize(width: 850, height: 590), .darkAqua)] {
             let view = NSHostingView(rootView: Dashboard(cache: name.hasPrefix("empty") ? none : cache, store: name.hasPrefix("empty") ? empty : store, macs: PairedMacs(directory: peers), library: name.hasPrefix("empty") ? VMImages(images: []) : library, projects: name.hasPrefix("empty") ? noProjects : sent, reports: ["mini": try report(name == "mini-tester" ? "tester" : "admin")], page: page))

@@ -110,3 +110,27 @@ import Testing
     info["SUPublicEDKey"] = "bad"
     #expect(!AppUpdater.configured(info))
 }
+
+@Test func settingsComeAlongToTheNewBundleID() throws {
+    let new = "testrelay-tests-new", old = "testrelay-tests-old", defaults = UserDefaults.standard
+    for name in [new, old] { forget(name) }
+    defer { for name in [new, old] { forget(name) } }
+    defaults.setPersistentDomain(["cacheProjects": ["/a"], "displayPolicy": "dim"], forName: old)
+    #expect(AppSettings.saved(id: new, earlier: old)["displayPolicy"] as? String == "dim")
+    // Another app of this code, as a test's, moves nothing.
+    AppSettings.move(id: new, earlier: old, app: "someone.else")
+    #expect(defaults.persistentDomain(forName: new) == nil)
+    defaults.setPersistentDomain(["displayPolicy": "system"], forName: new)
+    AppSettings.move(id: new, earlier: old, app: new)
+    var now = AppSettings.saved(id: new, earlier: old)
+    #expect(now["displayPolicy"] as? String == "system" && now["cacheProjects"] as? [String] == ["/a"])
+    // Once: what is taken out later does not come back.
+    now["cacheProjects"] = nil
+    defaults.setPersistentDomain(now, forName: new)
+    AppSettings.move(id: new, earlier: old, app: new)
+    #expect(AppSettings.saved(id: new, earlier: old)["cacheProjects"] == nil)
+    #expect(defaults.persistentDomain(forName: old)?.count == 2)
+}
+
+/// Empties a test's settings. Their file stays, so each test always uses the same name.
+func forget(_ name: String) { UserDefaults.standard.removePersistentDomain(forName: name) }

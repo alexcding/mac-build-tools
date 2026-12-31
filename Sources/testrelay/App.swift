@@ -263,7 +263,7 @@ struct Dashboard: View {
             if !alone {
                 PageHeader(title: "This Mac", detail: accepting) {
                     Text("Accept work").foregroundStyle(.secondary).accessibilityHidden(true)
-                    Toggle("Accept work", isOn: Binding(get: { !runner.sharing.isEmpty }, set: { if $0 { runner.accept(.mac) } else { runner.stop() } }))
+                    Toggle("Accept work", isOn: Binding(get: { !runner.wanted.isEmpty }, set: { if $0 { runner.accept(.mac) } else { runner.turnOff() } }))
                         .toggleStyle(.switch).labelsHidden().controlSize(.regular).disabled(runner.stopping || copying)
                         .help("Let your other Macs run their projects here. Pair them in Settings.")
                 }
@@ -283,7 +283,7 @@ struct Dashboard: View {
 
     private var accepting: String {
         if runner.stopping { return "Turning off…" }
-        if runner.sharing.isEmpty { return "Only your own work runs here" }
+        if runner.wanted.isEmpty { return "Only your own work runs here" }
         if runner.address.isEmpty { return "Turning on…" }
         let working = runner.clients.filter { $0.state != "Ready" }
         return working.isEmpty ? "Other Macs can run their projects here, at \(runner.address)" : "Working for " + working.map(\.name).joined(separator: ", ")
@@ -323,6 +323,7 @@ struct Dashboard: View {
             store.refresh()
             macs.refresh()
         }
+        .onAppear { request.busy = { busy } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in installer.cancel() }
     }
 }
@@ -330,6 +331,8 @@ struct Dashboard: View {
 /// A page asked for from outside the window, as `mbt run --show` does.
 @MainActor
 final class PageRequest: ObservableObject {
+    /// Whether the window is setting up an image or checking folders, which a restart would cut short.
+    var busy: () -> Bool = { false }
     @Published var page: Dashboard.Page?
 }
 
@@ -361,7 +364,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var window: NSWindow?
     private var menuBar: MenuBar?
     let updater = AppUpdater()
-    private let runner = NetworkRunner()
+    private let runner = NetworkRunner(defaults: .standard)
     private let power = HostPower()
     private let cache = BuildCacheMonitor()
     private let mac = IsolatedMac(exclusive: true)
@@ -372,6 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var termination: DispatchSourceSignal?
     var displayOverride: DisplayPolicy?
     var menuOnly = false
+    var updated = false
     var previewOnly = false
     var unitPreview = false
     var isolated = false
@@ -418,18 +422,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if !previewOnly {
             power.start(override: displayOverride)
-            runner.about = { [power] in
+            runner.about = { [power, updater] in
                 ["version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
-                 "display": power.policy.key, "login": power.login == .enabled ? "on" : "off"]
+                 "display": power.policy.key, "login": power.login == .enabled ? "on" : "off", "updates": updater.state]
             }
+            runner.update = { [updater] in updater.install() }
+            updater.changed = { [runner] in runner.describe() }
             runner.setDisplay = { [power] in if power.policy != $0 { power.set($0) } }
             power.changed = { [runner] in runner.describe() }
             updater.busy = { [weak self] in
                 guard let self else { return true }
-                return self.runner.clients.contains { $0.state != "Ready" } || self.cache.checking
+                return self.runner.clients.contains { $0.state != "Ready" } || self.cache.checking || self.mac.busy || self.request.busy()
                     || Activity.current().contains { $0.suspended != true } || TestRun.load().contains(where: \.alive)
             }
             updater.start()
+            runner.resume()
+            // The hook in the agents' settings is this version's too.
+            if updated, let host = macs.agents { macs.sendAgents(host) }
         }
         cache.start()
         // A new worktree gets the project's Xcode scheme soon after it is made.
@@ -443,7 +452,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         source.setEventHandler { RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } } }
         source.resume()
         termination = source
-        menuBar = MenuBar(desktop: desktop, runner: runner, sent: .init(projects: projects, macs: macs, store: store, cache: cache), show: { [weak self] page in
+        menuBar = MenuBar(desktop: desktop, runner: runner, sent: .init(macs: macs, store: store, cache: cache), show: { [weak self] page in
             self?.request.page = page
             self?.showDashboard()
         }) { [weak self] in self?.showDashboard() }
@@ -461,14 +470,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func showDashboard() {
-        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
-        if let window {
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate()
-            return
-        }
-        makeDashboard().makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        (window ?? makeDashboard()).showSession()
     }
 
     private func makeDashboard() -> NSWindow {
@@ -512,8 +514,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
 @MainActor
 func launchApp(menuOnly: Bool = false, displayOverride: DisplayPolicy? = nil, previewOnly: Bool = false, unitPreview: Bool = false, isolated: Bool = false, guestBase: URL? = nil, extended: Bool = false, background: Bool = false, checkDisplay: Bool = false, script: DesktopScript? = nil) {
+    AppSettings.move()
     let app = NSApplication.shared
     let delegate = AppDelegate()
+    // After it updated itself it comes back in the menu bar, and takes nobody's screen.
+    delegate.updated = AppUpdater.cameBack()
+    let menuOnly = delegate.updated || menuOnly
     delegate.menuOnly = menuOnly
     delegate.displayOverride = displayOverride
     delegate.previewOnly = previewOnly

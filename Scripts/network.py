@@ -189,6 +189,38 @@ def manage(peer, changes=None, clear=False):
             raise
 
 
+def update(peer, alias):
+    """Have the other Mac install the newest version, and wait until it is back."""
+    app = manage(peer).get("app", {})
+    before, told = app.get("version", ""), ""
+    if "updates" not in app:
+        raise ValueError(f"Mac Build Tools {before} on {alias} can't be updated from here. Update it there once.")
+    manage(peer, {"update": True})
+    left = time.monotonic() + 3600
+    while time.monotonic() < left:
+        time.sleep(3)
+        try:
+            app = manage(peer).get("app", {})
+        except OSError:
+            app = {}
+        if "updates" not in app:
+            # It is restarting, or is back and has not said what it is yet.
+            app = {"updates": "Restarting"}
+        if app.get("version", before) not in ("", before):
+            print(f"{alias} now has Mac Build Tools {app['version']}.")
+            return 0
+        state = app.get("updates", "on")
+        if state == "on":
+            print(f"{alias} has the newest version, {before}.")
+            return 0
+        if state.startswith("The update failed"):
+            raise ValueError(state)
+        if state != told:
+            print(f"{state}…", file=sys.stderr, flush=True)
+            told = state
+    raise ValueError(f"{alias} has not finished updating.")
+
+
 def send_copy(peer, root):
     """Bring the other Mac's copy of this repository up to date, without running anything."""
     with tempfile.TemporaryFile() as source:
@@ -369,10 +401,13 @@ def main(args):
     choose.add_argument("--json", action="store_true")
     choose.add_argument("--clear", action="store_true", help="Delete the kept copies and compile caches there.")
     choose.add_argument("changes", nargs="*", metavar="NAME=VALUE", help="For example jobs=4 or cache=off.")
+    commands.add_parser("update", help="Install the newest Mac Build Tools on a paired Mac, once its runs end.").add_argument(
+        "--host", dest="alias", required=True, help="Paired Mac name.")
     helpers = commands.add_parser("agents", help="Send the full tests and Mac apps that Claude and Codex run to a paired Mac.")
     which = helpers.add_mutually_exclusive_group()
     which.add_argument("--host", dest="alias", help="Paired Mac name. Omit to see what is set.")
     which.add_argument("--off", action="store_true", help="Remove the hook and skill. Agents run everything here again.")
+    helpers.add_argument("--show", action="store_true", help="Print what the switch adds to their settings. Changes nothing.")
     app = commands.add_parser("run", help="Build a Mac app on a paired Mac, open it there and show its window here.")
     app.add_argument("--host", dest="alias", help="Paired Mac name. Omit for the one switched on in the app, or the only one.")
     app.add_argument("--project", required=True)
@@ -404,7 +439,9 @@ def main(args):
     if options.action == "agents":
         if options.alias and not alias_file(options.alias).exists():
             raise ValueError("Unknown Mac. Use mbt hosts, then mbt pair NAME.")
-        if options.alias or options.off:
+        if options.show:
+            print(agents.shown(options.alias or agents.host() or "NAME"))
+        elif options.alias or options.off:
             done = " and ".join(agents.choose(options.alias))
             print(f"{done} will use {options.alias}. Sessions already open may need a restart, and Codex asks you to trust the hook."
                   if options.alias else "Agents run everything on this Mac.")
@@ -453,6 +490,8 @@ def main(args):
         if options.action == "mirror":
             send_copy(peer, Path.cwd())
             return 0
+        if options.action == "update":
+            return update(peer, options.alias)
         if options.action == "options":
             report = manage(peer, settings.parse(options.changes), options.clear)
             print(json.dumps(report)) if options.json else show(report)

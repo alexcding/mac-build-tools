@@ -106,6 +106,11 @@ class AgentsTests(unittest.TestCase):
         self.assertEqual((claude.stat().st_mode & 0o777, agents.host()), (0o640, "mini"))
         words = [self.home / folder / "mac-build-tools/SKILL.md" for folder in (".claude/skills", ".agents/skills")]
         self.assertTrue(all("--host mini" in path.read_text() for path in words))
+        # What is shown is what was written.
+        self.assertEqual((agents.shown("mini", self.home).count("now "), agents.shown("other", self.home).count("new file")), (4, 2))
+        text = agents.shown("mini", self.home)
+        self.assertIn(json.dumps(now["hooks"]["PreToolUse"][1], indent=2), text)
+        self.assertTrue(all(path.read_text().strip() in text for path in words))
         agents.choose(None, self.home)
         self.assertEqual((json.loads(claude.read_text()), json.loads(codex.read_text()), agents.host()), (before, {"hooks": {}}, None))
         self.assertFalse(any(path.parent.exists() for path in words))

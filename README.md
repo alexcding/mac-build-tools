@@ -73,7 +73,7 @@ Select a paired Mac. **Projects** lists the Xcode projects you can run there. Ch
 the project's name, then **Run** or **Test**. Run builds the Mac app there, opens it and shows its window here until you press **Stop**. The app
 uses the server's memory and processor. Click and type in the window as if the app were open here.
 
-The menu bar icon lists each Mac with its projects and the same buttons in each row. Past runs are under
+The menu bar icon lists this Mac, then each other one with what is running there, and shows or stops it. Click a Mac to open its page. Past runs are under
 the projects on that Mac's page.
 
 **Show in Xcode**, in the same menu as the branch, adds a scheme of your own named after the server, such as `App (mini)`, to every
@@ -85,14 +85,14 @@ to that app alone. Mac apps only.
 
 ### Coding agents
 
-Select a paired Mac, choose **Options** and turn on **Send agents’ work here**. When Claude Code or Codex is about to run a full Xcode
+On the Mac where your agents work, open **Settings** and choose the other Mac in **Run agents’ tests on**. Choose **This Mac** to run them here again. When Claude Code or Codex is about to run a full Xcode
 test suite, UI tests or a Mac app it built, it is told to use that Mac instead. Builds, `swift test` and a few named unit tests stay on
 this Mac, and so does everything you start yourself. A test behind `make` or a script is found too, if its commands can be read there.
 
-The switch adds one hook to `~/.claude/settings.json` and `~/.codex/hooks.json`, and a short skill named `mac-build-tools` for each. Turning
-it off removes only those. Restart sessions that are already open. Codex asks you to trust the hook first. iPhone apps can be tested there but not opened yet.
+Choosing another Mac adds one hook to `~/.claude/settings.json` and `~/.codex/hooks.json`, and a short skill named `mac-build-tools` for each. Choosing
+**This Mac** removes only those. Restart sessions that are already open. Codex asks you to trust the hook first. iPhone apps can be tested there but not opened yet.
 
-`mbt agents --host mini` and `mbt agents --off` do the same. To let an agent run something here once, tell it to put `MBT_LOCAL=1` before the command.
+**Show Hook Changes** there, or `mbt agents --show`, shows every line it adds. `mbt agents --host mini` and `mbt agents --off` do the same as the menu. To let an agent run something here once, tell it to put `MBT_LOCAL=1` before the command.
 
 ### Test environments
 

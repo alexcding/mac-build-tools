@@ -140,6 +140,33 @@ final class HostPower: ObservableObject {
     }
 }
 
+/// What the switch for agents adds to Claude's and Codex's own settings.
+struct HookChanges: Identifiable, Sendable {
+    let id = UUID()
+    let text: String
+}
+
+struct HookSheet: View {
+    let changes: HookChanges
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Hook changes").font(.title3.weight(.semibold))
+            Text("Choosing another Mac adds these to your settings on this Mac, and choosing This Mac removes them. Nothing else there is changed.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                Text(changes.text).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            }.background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 8))
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(20).frame(width: 640, height: 520)
+    }
+}
+
 struct HostSettings: View {
     @ObservedObject var runner: NetworkRunner
     @ObservedObject var power: HostPower
@@ -148,8 +175,11 @@ struct HostSettings: View {
     @StateObject private var local = RemoteMac(name: nil)
     @State private var pairing = false
     @State private var managing = false
+    @State private var hook: HookChanges?
     @State private var forgetting: PairedMacs.Mac?
     @State private var forgetProblem: String?
+    /// Where agents' work goes, or would go once it is on.
+    private var helper: String? { macs.agents ?? macs.chosen ?? macs.macs.first?.id }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -164,7 +194,7 @@ struct HostSettings: View {
                     }
                     if !power.problem.isEmpty { Text(power.problem).foregroundStyle(.red) }
                 } footer: {
-                    Text("Accept work stays off until you turn it on.").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Accept work comes back on if it was on. Turn this on so the Mac also takes work after it restarts.").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Section {
                     Picker("While Mac Build Tools is open", selection: Binding(get: { power.policy }, set: { power.set($0) })) {
@@ -191,6 +221,25 @@ struct HostSettings: View {
                         }
                     }
                     Button("Add Mac") { pairing = true }
+                }
+                Section {
+                    Picker("Run agents’ tests on", selection: Binding(get: { macs.agents }, set: { macs.sendAgents($0) })) {
+                        Text("This Mac").tag(String?.none)
+                        ForEach(macs.macs) { Text($0.id).tag(String?.some($0.id)) }
+                    }.disabled(macs.settingAgents || macs.macs.isEmpty)
+                    if let helper {
+                        Button("Show Hook Changes") {
+                            Task { hook = await Task.detached { HookChanges(text: (try? RunnerDiscovery.output(["agents", "--show", "--host", helper]))
+                                .map { String(decoding: $0, as: UTF8.self) } ?? "Couldn’t read the changes.") }.value }
+                        }
+                    }
+                    if !macs.agentsProblem.isEmpty { Text(macs.agentsProblem).foregroundStyle(.red).textSelection(.enabled) }
+                } header: {
+                    Text("Coding agents on this Mac")
+                } footer: {
+                    Text(macs.macs.isEmpty ? "Add a Mac first." : "Full tests, UI tests and Mac apps that Claude and Codex start run on the Mac you choose. Another Mac adds a hook and a skill to their settings here, and This Mac removes them. Codex asks you to trust the hook once. Your own Xcode always runs here.")
+                        .foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Section {
                     ForEach(runner.clients) { mac in
@@ -230,6 +279,7 @@ struct HostSettings: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task { await local.refresh() }
+        .sheet(item: $hook) { HookSheet(changes: $0) }
         .sheet(isPresented: $pairing) { PairSheet(macs: macs) }
         .sheet(isPresented: $managing) { RunnerPanel(runner: runner) }
         .alert("Forget \(forgetting?.id ?? "this Mac")?", isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }),

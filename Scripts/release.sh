@@ -10,7 +10,7 @@ mode=$1
 source_app=$2
 version=$(plutil -extract CFBundleShortVersionString raw "$source_app/Contents/Info.plist")
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-[[ $(plutil -extract CFBundleIdentifier raw "$source_app/Contents/Info.plist") == org.testrelay.desktop ]]
+[[ $(plutil -extract CFBundleIdentifier raw "$source_app/Contents/Info.plist") == com.alexcding.macbuildtools ]]
 [[ $(lipo -archs "$source_app/Contents/MacOS/testrelay") == arm64 ]]
 if [[ $mode == --sign ]]; then
   # The same dedicated Keychain entry signs the ZIP and the feed.
@@ -48,7 +48,8 @@ kind=local-ad-hoc
 if [[ $mode == --sign ]]; then
   info="$app/Contents/Info.plist"
   plutil -insert SUFeedURL -string https://github.com/alexcding/mac-test-relay/releases/latest/download/appcast.xml "$info"
-  for setting in SUEnableAutomaticChecks SUVerifyUpdateBeforeExtraction SURequireSignedFeed; do
+  plutil -insert SUScheduledCheckInterval -integer 3600 "$info"
+  for setting in SUEnableAutomaticChecks SUAutomaticallyUpdate SUVerifyUpdateBeforeExtraction SURequireSignedFeed; do
     plutil -insert "$setting" -bool YES "$info"
   done
   kind=developer-id-notarized

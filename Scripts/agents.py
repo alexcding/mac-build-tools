@@ -388,6 +388,19 @@ def install(name, home=None):
     return done
 
 
+def shown(name, home=None):
+    """Everything the switch adds for that Mac, word for word."""
+    home, parts = home or Path.home(), []
+    for agent, (folder, file, skills) in AGENTS.items():
+        if (home / folder).is_dir():
+            path, words = home / folder / file, home / skills / "mac-build-tools/SKILL.md"
+            there = path.exists() and json.dumps(entry(agent)["hooks"][0]["command"], ensure_ascii=False) in path.read_text()
+            same = words.exists() and words.read_text() == skill(name)
+            parts.append(f"{agent}: {'now in' if there else 'goes in'} ~/{folder}/{file}, under hooks > PreToolUse\n\n{json.dumps(entry(agent), indent=2, ensure_ascii=False)}")
+            parts.append(f"{agent}: {'now at' if same else 'new file'} ~/{skills}/mac-build-tools/SKILL.md\n\n{skill(name).strip()}")
+    return "\n\n\n".join(parts) or "Neither Claude Code nor Codex is set up on this Mac."
+
+
 def choose(name, home=None):
     done = install(name, home)
     if name:

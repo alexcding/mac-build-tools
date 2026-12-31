@@ -821,11 +821,13 @@ TESTRELAY_TEST_IOS_CLI="$app/Contents/MacOS/testrelay" \
 
 ## Updates
 
-Signed Mac Build Tools releases check for updates automatically while the
-app runs. Use **Mac Build Tools → Check for Updates…** to check now. The same
-menu lets you turn off scheduled checks or opt in to **Automatically Install
-Updates**. The updater declines a relaunch during active runner jobs, cache
-preparation or active sessions. CLI commands never start the updater.
+Signed Mac Build Tools releases look for updates every hour while the app
+runs, install them and restart by themselves. The restart waits for running
+jobs, cache preparation, VMs and active sessions to end, and until nobody is
+using the window. The app comes back in the menu bar. Use **Mac Build Tools →
+Check for Updates…** to check now. **Automatically Check for Updates** and
+**Automatically Install Updates** in the same menu turn this off. CLI commands
+never start the updater.
 
 TestRelay 0.3.0 and earlier builds need a one-time manual upgrade. Local builds
 offer **View Releases…** and do not check for updates.

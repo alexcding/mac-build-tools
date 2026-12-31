@@ -98,7 +98,7 @@ private final class ActionItem: NSMenuItem {
 final class MenuBar: NSObject, NSMenuDelegate {
     /// What the app's window shows too.
     struct Sources {
-        let projects: RemoteProjects, macs: PairedMacs, store: RunStore, cache: BuildCacheMonitor
+        let macs: PairedMacs, store: RunStore, cache: BuildCacheMonitor
     }
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
@@ -152,7 +152,6 @@ final class MenuBar: NSObject, NSMenuDelegate {
         if let sent {
             // What is read here shows the next time the menu opens.
             sent.macs.refresh()
-            sent.projects.refresh()
             sent.cache.refresh()
             macs(sent)
         }
@@ -202,75 +201,38 @@ final class MenuBar: NSObject, NSMenuDelegate {
         menu.addItem(item)
     }
 
-    /// Each Mac with what is on it, as in the window's sidebar.
+    /// This Mac, then each other one with what runs on it. A Mac opens its page.
     private func macs(_ sent: Sources) {
-        let projects = sent.projects, servers = sent.macs.macs, running = running()
-        for mac in servers {
-            if !menu.items.isEmpty { menu.addItem(.separator()) }
-            custom(mac.id, MacHeading(mac.id, symbol: "macmini", detail: sent.macs.status(mac, running: running)))
-            let mine = projects.projects.filter { projects.server($0, sent.macs) == mac.id }
-            for project in mine { custom(project.name, row(project, projects, mac.id, running)) }
-            for run in projects.others(running, on: mac.id, beside: mine) { custom(run.scheme, row(run)) }
-            if mine.isEmpty { menu.addItem(ActionItem("Add a Project…") { [show] in show(.mac(mac.id, .projects)) }) }
-        }
-        if servers.isEmpty { menu.addItem(ActionItem("Add a Mac to Run Projects…") { [show] in show(.here(.projects)) }) }
-        menu.addItem(.separator())
-        let busy = runner.clients.filter { $0.state != "Ready" }.count
-        custom("This Mac", MacHeading("This Mac", symbol: "laptopcomputer",
-                                      detail: !runner.active ? "Not accepting work" : busy > 0 ? "Working for \(busy) Mac\(busy == 1 ? "" : "s")" : "Accepting work"))
-        if runner.active { menu.addItem(ActionItem(runner.stopping ? "Stopping…" : "Stop Accepting Work", enabled: !runner.stopping) { [runner] in runner.stop() }) }
+        let servers = sent.macs.macs, running = running(), busy = runner.clients.filter { $0.state != "Ready" }.count
+        mac("This Mac", symbol: "laptopcomputer", page: .here(.projects),
+            detail: !runner.active ? "" : busy > 0 ? "Working for \(busy) Mac\(busy == 1 ? "" : "s")" : "Accepting work")
+        if runner.active || !runner.wanted.isEmpty { menu.addItem(ActionItem(runner.stopping ? "Stopping…" : "Stop Accepting Work", enabled: !runner.stopping) { [runner] in runner.turnOff() }) }
         let cache = ActionItem("Build Cache") { [show] in show(.here(.cache)) }
         if sent.cache.usage.bytes > 0 { cache.badge = NSMenuItemBadge(string: short(sent.cache.usage.bytes)) }
         menu.addItem(cache)
+        for server in servers {
+            menu.addItem(.separator())
+            mac(server.id, symbol: "macmini", page: .mac(server.id, .projects), detail: sent.macs.status(server, running: running))
+            for run in running where run.host == server.id { custom(run.scheme, row(run)) }
+        }
+        if servers.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(ActionItem("Add a Mac to Run Projects…") { [show] in show(.here(.projects)) })
+        }
     }
 
-    private func row(_ project: RemoteProject, _ projects: RemoteProjects, _ server: String, _ running: [TestRun]) -> ProjectRow {
-        let place = projects.place(project)
-        let branch = projects.choices[project.path]?.places.first { $0.path == place }?.branch ?? "Main checkout"
-        let run = running.first { $0.host == server && $0.path == place }, problem = projects.problems[project.id]
-        let row = ProjectRow(name: project.name, detail: run?.summary(alive: true) ?? problem ?? branch, failed: run == nil && problem != nil)
-        if let run {
-            manage(run, in: row)
-        } else {
-            let ready = !projects.waits(project, running)
-            row.add("play.fill", "Run on \(server)", enabled: ready) { [runner] in projects.start(project, action: .run, server: server, runner: runner, shows: true) }
-            row.add("checkmark", "Test on \(server)", enabled: ready) { [runner] in projects.start(project, action: .test, server: server, runner: runner, shows: true) }
-        }
-        return row
+    private func mac(_ name: String, symbol: String, page: Dashboard.Page, detail: String) {
+        let item = ActionItem(name, symbol: symbol) { [show] in show(page) }
+        if !detail.isEmpty { item.badge = NSMenuItemBadge(string: detail) }
+        menu.addItem(item)
     }
 
     private func row(_ run: TestRun) -> ProjectRow {
-        let row = ProjectRow(name: run.scheme, detail: "\(run.branch) · \(run.summary(alive: true))", failed: false)
-        manage(run, in: row)
-        return row
-    }
-
-    private func manage(_ run: TestRun, in row: ProjectRow) {
+        let row = ProjectRow(name: run.scheme, detail: "\(run.branch) · \(run.summary(alive: true))")
         row.add("macwindow", run.isApp ? "Show Window" : "Show Test") { [show] in show(.run(run.id)) }
         row.add("stop.fill", "Stop") { [runner] in run.stop(runner) }
+        return row
     }
-}
-
-/// A Mac's name over what is on it, with how it is doing.
-private final class MacHeading: NSView {
-    init(_ name: String, symbol: String, detail: String) {
-        super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 28))
-        autoresizingMask = .width
-        let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
-        icon.contentTintColor = .secondaryLabelColor
-        icon.symbolConfiguration = .init(pointSize: 12, weight: .regular)
-        let title = label(name, .systemFont(ofSize: 12, weight: .semibold), .secondaryLabelColor), text = label(detail, .systemFont(ofSize: 12), .secondaryLabelColor)
-        text.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for view in [icon, title, text] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(greaterThanOrEqualToConstant: 320), heightAnchor.constraint(equalToConstant: 28),
-            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15), icon.centerYAnchor.constraint(equalTo: centerYAnchor), icon.widthAnchor.constraint(equalToConstant: 18),
-            title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 7), title.centerYAnchor.constraint(equalTo: centerYAnchor),
-            text.leadingAnchor.constraint(greaterThanOrEqualTo: title.trailingAnchor, constant: 12),
-            text.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16), text.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-    }
-    required init?(coder: NSCoder) { fatalError() }
 }
 
 @MainActor private func label(_ text: String, _ font: NSFont, _ color: NSColor) -> NSTextField {
@@ -282,15 +244,15 @@ private final class MacHeading: NSView {
     return label
 }
 
-/// A project in the menu, on one line with what can be done to it.
+/// A run in the menu, on one line with what can be done to it.
 final class ProjectRow: NSView {
     private let buttons = NSStackView()
     var titles: [String] { buttons.arrangedSubviews.compactMap(\.toolTip) }
 
-    init(name: String, detail: String, failed: Bool) {
+    init(name: String, detail: String) {
         super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 34))
         autoresizingMask = .width
-        let title = label(name, .systemFont(ofSize: 13, weight: .medium), .labelColor), text = label(detail, .systemFont(ofSize: 12), failed ? .systemRed : .secondaryLabelColor)
+        let title = label(name, .systemFont(ofSize: 13, weight: .medium), .labelColor), text = label(detail, .systemFont(ofSize: 12), .secondaryLabelColor)
         text.toolTip = detail
         // The branch gives way before the name.
         title.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
@@ -310,13 +272,12 @@ final class ProjectRow: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func add(_ symbol: String, _ title: String, enabled: Bool = true, _ run: @escaping () -> Void) {
+    func add(_ symbol: String, _ title: String, _ run: @escaping () -> Void) {
         let button = RowButton(symbol, title) { [weak self] in
             // The menu closes first, so what the button opens is not under it.
             self?.enclosingMenuItem?.menu?.cancelTracking()
             DispatchQueue.main.async { run() }
         }
-        button.isEnabled = enabled
         buttons.addArrangedSubview(button)
     }
 }

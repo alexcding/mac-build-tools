@@ -368,11 +368,6 @@ struct MacPage: View {
     @ViewBuilder private func options(_ report: HostReport) -> some View {
         OptionToggle(title: "Run my tests here", detail: "On, mbt test runs on \(name). Off, it runs on this Mac.",
                      value: Binding(get: { macs.chosen == name }, set: { macs.choose($0 ? name : nil) }))
-        OptionToggle(title: "Send agents’ work here", detail: "Claude and Codex run full tests and Mac apps on \(name). Codex asks you to trust it once.",
-                     value: Binding(get: { macs.agents == name }, set: { macs.sendAgents($0 ? name : nil) })).disabled(macs.settingAgents)
-        if !macs.agentsProblem.isEmpty {
-            Text(macs.agentsProblem).font(.callout).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
-        }
         RunnerOptionRows(options: mac.options ?? report.options, enabled: report.manages && !mac.changing, kept: false, change: mac.change)
         if let display = report.app["display"] {
             HStack {
@@ -391,6 +386,15 @@ struct MacPage: View {
         if let xcode = report.machine.xcode, !xcode.isEmpty { row("Xcode", xcode) }
         if let load = report.machine.load { row("Load", load.formatted(.number.precision(.fractionLength(1))) + (report.machine.cores.map { " on \($0) cores" } ?? "")) }
         if let version = report.app["version"] { row("Mac Build Tools", version) }
+        if let updates = report.app["updates"], updates != "off" {
+            HStack(spacing: 8) {
+                Text(updates == "on" ? "Checks for updates every hour" : updates).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 12)
+                Button("Update Now") { mac.change("update", "on") }
+                    .disabled(!report.manages || mac.changing || ["Checking", "Downloading", "Installing"].contains { updates.hasPrefix($0) })
+            }.padding(.vertical, 9)
+            Divider()
+        }
         if let login = report.app["login"] { row("Opens at login", login == "on" ? "Yes" : "No") }
         if let started = report.machine.started, started > 0 {
             row("On since", Date(timeIntervalSince1970: started).formatted(date: .abbreviated, time: .shortened))

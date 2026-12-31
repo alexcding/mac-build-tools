@@ -23,7 +23,7 @@ struct TestRunnerPanel: View {
     @State private var clicks = AppInputPoster.allowed
 
     private var tart: Bool { environment == .tart }
-    private var on: Bool { runner.sharing.contains(environment) }
+    private var on: Bool { runner.wanted.contains(environment) || runner.sharing.contains(environment) }
     private var installing: Bool { installer.running && operation != "status" }
     private var ready: Bool { !tart || (status?.ready == true && !installing) }
     /// The one that is running, else the chosen one.

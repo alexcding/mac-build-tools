@@ -31,14 +31,14 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>Mac Build Tools</string>
 <key>CFBundleDisplayName</key><string>Mac Build Tools</string>
-<key>CFBundleIdentifier</key><string>org.testrelay.desktop</string>
+<key>CFBundleIdentifier</key><string>com.alexcding.macbuildtools</string>
 <key>CFBundleExecutable</key><string>testrelay</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
-<key>CFBundleShortVersionString</key><string>0.3.4</string>
-<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>0.3.5</string>
+<key>CFBundleVersion</key><string>6</string>
 <key>SUPublicEDKey</key><string>s1sIo61wu5u5Nt5Uh4lZ+U9agpNBNxGNrj/bUyMYyAQ=</string>
-<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>org.testrelay.desktop</string>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.alexcding.macbuildtools</string>
 <key>CFBundleURLSchemes</key><array><string>mac-build-tools</string></array></dict></array>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>

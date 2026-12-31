@@ -240,6 +240,24 @@ at the same path each time for one project so Xcode can reuse compiled code, wit
 each recorded directory. If a drive is unavailable, reconnect it before
 retrying. If a job directory was replaced, cleanup stops for inspection.
 
+## Restarts and updates
+
+**Accept work** stays on until someone turns it off. After the app or the Mac restarts it comes back on, with the same pairings,
+address and roles, and it tries again when the network isn't up yet. For a Mac that works unattended, also turn on
+**Launch Mac Build Tools at login** in Settings. After a full restart the Mac has to log in first.
+
+The app looks for a new version every hour, installs it and restarts by itself. It waits until no run, build cache job or VM is
+active and nobody is using its window, and comes back in the menu bar. Only updates signed with the release key are installed.
+**Mac Build Tools → Automatically Install Updates** turns this off.
+
+An Admin can also ask for the newest version from another Mac, with **Update Now** in the paired Mac's **Options** or:
+
+```bash
+mbt update --host mini
+```
+
+It waits for the runs there to end and says when that Mac is back.
+
 ## What gets discarded
 
 - As many runs go at a time as `runs` says, compiling as many files as `jobs` says, with Xcode's parallel testing

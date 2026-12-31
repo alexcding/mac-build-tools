@@ -12,7 +12,7 @@ struct CacheCommand {
     let automatic: Bool
     let mapping: Bool
 
-    init(cache: BuildCache = BuildCache(), settings: [String: Any] = UserDefaults.standard.persistentDomain(forName: "org.testrelay.desktop") ?? [:]) {
+    init(cache: BuildCache = BuildCache(), settings: [String: Any] = AppSettings.saved()) {
         self.cache = cache
         projects = settings["cacheProjects"] as? [String] ?? []
         compiler = settings["cacheCompiler"] as? Bool ?? true
