@@ -19,6 +19,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agents
+import runner_choices as choices
 import runner_jobs as jobs
 import runner_locations as locations
 import runner_mirror as mirror
@@ -77,20 +78,15 @@ def hosts(records):
     for alias, peer in known.values():
         print(f"{alias}\t{peer['host']}:{peer['port']}\tsaved")
     if not records and not known:
-        print("No runners found. Turn on Accept work in Mac Build Tools on the other Mac.")
+        print("No runners found. On the other Mac, open Mac Build Tools and choose Settings, then Invite a Mac.")
 
 
-def selected_server(base):
-    """The server tests go to when none is named: the one switched on in the app, if any."""
-    try:
-        name = (base / "default-server").read_text().strip()
-    except FileNotFoundError:
-        return None
-    if not name:
-        return None
-    if not alias_file(name).exists():
-        raise ValueError(f"Tests are set to run on {name}, which is not paired. Change it in Mac Build Tools, or add --local.")
-    return name
+def selected_server():
+    """The Mac that `mbt test` uses when it names none, or None for this one."""
+    values = choices.read()
+    if values["on"] and values["tests"] and not choices.paired(values["host"]):
+        raise ValueError(f"Tests are set to run on {values['host']}, which is not paired. Change it in Mac Build Tools, or add --local.")
+    return choices.host("test", Path.cwd()) or choices.earlier(Path.cwd())
 
 
 def selected_engine(base):
@@ -189,6 +185,30 @@ def manage(peer, changes=None, clear=False):
             raise
 
 
+def remove(project):
+    """Delete a project's results here, and its copies and builds on every paired Mac. Its own files stay."""
+    mirror.valid_key(project)
+    if any(records.going(item) for item in records.read(project)):
+        raise ValueError("This project is running. Stop it first.")
+    left = []
+    for file in sorted(peers().glob("*.json")):
+        try:
+            peer = wire.load(file)
+            with wire.connect(peer) as sock:
+                wire.send(sock, action="remove", id=peer["id"], token=peer["token"], repository=project)
+                sock.settimeout(60)
+                response(sock)
+        except ValueError as error:
+            if "Stop it first" in str(error):
+                raise
+            left.append(file.stem)
+        except OSError:
+            left.append(file.stem)
+    records.forget(project, results=Path.home() / "Library/Developer/MacBuildTools/Results")
+    agents.forget(project)
+    print("Removed." + (f" Its copy on {' and '.join(left)} could not be deleted now. It goes when the space is needed." if left else ""))
+
+
 def update(peer, alias):
     """Have the other Mac install the newest version, and wait until it is back."""
     app = manage(peer).get("app", {})
@@ -271,12 +291,12 @@ def facts(report, size):
 
 
 def server_for_app():
-    """The Mac an app opens on when none is named: the one switched on in the app, or the only one there is."""
-    if server := selected_server(wire.BASE):
+    """The Mac an app opens on when none is named: the one chosen in the app, or the only one there is."""
+    if choices.paired(server := choices.read()["host"]):
         return server
     names = [file.stem for file in peers().glob("*.json")]
     if len(names) != 1:
-        raise ValueError("Choose a Mac with --host." if names else "Pair a Mac first, in Mac Build Tools under Servers.")
+        raise ValueError("Choose a Mac with --host." if names else "Add a Mac first, in Mac Build Tools.")
     return names[0]
 
 
@@ -310,12 +330,13 @@ def submit(peer, job, root, results, engine=None, *, alias=None, opens=False, sh
     jobs.validate(job)
     if not (root / job["project"]).is_dir():
         raise ValueError("Run from your Git root with a relative Xcode project path.")
-    with records.track(job, root, engine=engine, host=alias or peer.get("host"), echo=True, opens=opens) as record, \
+    repository = choices.sent(root, job["project"])
+    with records.track(job, root, engine=engine, host=alias or peer.get("host"), echo=True, opens=opens, repository=repository) as record, \
             tempfile.TemporaryFile() as source:
         vm_run.pack_source(jobs.LimitedFile(source, jobs.MAX_PROJECT), root)
         size, listed = source.tell(), mirror.packed(mirror.index(source))
         # A host before 0.3.3 ignores the index and takes the whole project.
-        request = dict(index=len(listed), repository=mirror.repository(root), action="run" if opens else "test", id=peer["id"],
+        request = dict(index=len(listed), repository=repository, action="run" if opens else "test", id=peer["id"],
                        token=peer["token"], job=job, size=size, progress=True, run=record.data["id"], **({"engine": engine} if engine else {}))
         with admitted(peer, request) as (sock, reply):
             if reply.get("ready") is not True:
@@ -408,8 +429,12 @@ def main(args):
     which.add_argument("--host", dest="alias", help="Paired Mac name. Omit to see what is set.")
     which.add_argument("--off", action="store_true", help="Remove the hook and skill. Agents run everything here again.")
     helpers.add_argument("--show", action="store_true", help="Print what the switch adds to their settings. Changes nothing.")
+    for kind, what in (("tests", "full and UI tests"), ("apps", "Mac apps")):
+        helpers.add_argument("--" + kind, choices=("on", "off"), help=f"Whether {what} go there.")
+    helpers.add_argument("--project", metavar="ID", help="Change this only for one project of those sent before.")
+    which.add_argument("--remove", metavar="ID", help="Forget a project, and delete its results and its copies on paired Macs.")
     app = commands.add_parser("run", help="Build a Mac app on a paired Mac, open it there and show its window here.")
-    app.add_argument("--host", dest="alias", help="Paired Mac name. Omit for the one switched on in the app, or the only one.")
+    app.add_argument("--host", dest="alias", help="Paired Mac name. Omit for the one chosen in the app.")
     app.add_argument("--project", required=True)
     app.add_argument("--scheme", required=True)
     app.add_argument("--show", action="store_true", help="Bring the app’s live window up in Mac Build Tools.")
@@ -439,14 +464,21 @@ def main(args):
     if options.action == "agents":
         if options.alias and not alias_file(options.alias).exists():
             raise ValueError("Unknown Mac. Use mbt hosts, then mbt pair NAME.")
+        kinds = {kind: value == "on" for kind in ("tests", "apps") if (value := getattr(options, kind))}
+        if options.project and (options.alias or options.off or options.remove or not kinds):
+            raise ValueError("Add only --tests or --apps to --project.")
         if options.show:
-            print(agents.shown(options.alias or agents.host() or "NAME"))
+            print(agents.shown(options.alias or choices.read()["host"] or "NAME"))
+        elif options.remove:
+            remove(options.remove)
+        elif kinds and not (options.alias or options.off):
+            agents.allow(project=options.project, **kinds)
         elif options.alias or options.off:
-            done = " and ".join(agents.choose(options.alias))
+            done = " and ".join(agents.choose(options.alias, **kinds))
             print(f"{done} will use {options.alias}. Sessions already open may need a restart, and Codex asks you to trust the hook."
                   if options.alias else "Agents run everything on this Mac.")
         else:
-            print(f"Agents use {agents.host()}." if agents.host() else "Agents run everything on this Mac.")
+            print(f"Agents use {choices.host()}." if choices.host() else "Agents run everything on this Mac.")
         return 0
     if options.action == "locations":
         locations.configure(wire.BASE, options)
@@ -457,7 +489,7 @@ def main(args):
         if getattr(options, "local", False):
             if options.alias:
                 raise ValueError("Choose --host or --local.")
-        elif options.alias is None and (server := selected_server(wire.BASE)):
+        elif options.alias is None and (server := selected_server()):
             options.alias = server
             print(f"Running on {server}. Add --local to run on this Mac.", file=sys.stderr, flush=True)
         if options.alias is None:
@@ -469,19 +501,19 @@ def main(args):
         invite = (getpass.getpass("Paste the runner invitation (hidden): ") if sys.stdin.isatty()
                   else sys.stdin.readline(2049)).strip()
         pair(options.alias, invite, options.address)
+        with choices.change() as values:
+            if not choices.paired(values["host"]):
+                values.update(on=False, host=options.alias)
     elif options.action == "forget":
-        if agents.host() == options.alias:
+        if choices.read()["host"] == options.alias:
             try:
                 agents.choose(None)
             except ValueError as error:
                 # The hook does nothing without a paired Mac.
-                agents.choice().unlink(missing_ok=True)
                 print(f"The agents' hook is still installed. {error}", file=sys.stderr)
+            with choices.change() as values:
+                values.update(on=False, host=None)
         file.unlink()
-        # Tests sent there by default run here again.
-        chosen = wire.BASE / "default-server"
-        if chosen.exists() and chosen.read_text().strip() == options.alias:
-            chosen.unlink()
         print("Forgot the local pairing. Revoke the client on the runner to remove access.")
     else:
         if not file.exists():

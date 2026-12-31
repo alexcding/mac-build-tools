@@ -14,22 +14,6 @@ import Testing
     }
 }
 
-@Test @MainActor func runnerPanelStartsPrivate() throws {
-    let _ = NSApplication.shared
-    let runner = NetworkRunner()
-    #expect(!runner.active && runner.invitation.isEmpty && runner.address.isEmpty)
-    let view = NSHostingView(rootView: RunnerPanel(runner: runner).background(Color(nsColor: .windowBackgroundColor)))
-    view.frame = CGRect(x: 0, y: 0, width: 650, height: 620)
-    view.layoutSubtreeIfNeeded()
-    #expect(!view.hasAmbiguousLayout)
-    #expect(view.fittingSize.height <= 620)
-    if let file = ProcessInfo.processInfo.environment["MBT_RUNNER_PREVIEW"] {
-        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: rep)
-        try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: file))
-    }
-}
-
 @Test(.enabled(if: ProcessInfo.processInfo.environment["MBT_TEST_BONJOUR"] == "1"))
 @MainActor func runnerLocalBonjour() async throws {
     let service = RunnerAdvertisement()
@@ -79,24 +63,67 @@ import Testing
     #expect(host.sharing == [.mac, .tart])
     for _ in 0..<80 where host.problem.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
     #expect(host.sharing == [.mac] && host.problem == "No template")
-    host.turnOff(.tart)
-    #expect(host.active && !host.stopping)
     host.problem = ""
-    host.turnOff(.mac)
+    host.stop()
     #expect(host.stopping && host.sharing.isEmpty)
     for _ in 0..<80 where host.active { try await Task.sleep(for: .milliseconds(50)) }
     #expect(host.address.isEmpty && !host.active && host.problem.isEmpty)
 }
 
-@Test @MainActor func acceptWorkStaysOnUntilThePersonTurnsItOff() async throws {
+private let service = """
+import json, sys
+def reply(**extra):
+    print(json.dumps(dict(pin='c'*64, port=19993, **extra)), flush=True)
+reply(clients=[])
+for line in sys.stdin:
+    request = json.loads(line)
+    if request['action'] == 'invite':
+        reply(clients=[], invitation='only-a-fixture')
+    elif request['action'] == 'close':
+        reply(clients=[], expired=True)
+    elif request['action'] == 'pair':
+        reply(clients=[dict(id='a', name='Air', state='Ready')], expired=True)
+    elif request['action'] == 'revoke':
+        reply(clients=[])
+"""
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["MBT_TEST_BONJOUR"] == "1"))
+@MainActor func thisMacListensOnlyForMacsItIsPairedWith() async throws {
+    func until(_ done: () -> Bool) async throws { for _ in 0..<100 where !done() { try await Task.sleep(for: .milliseconds(50)) } }
+    var paired = false
+    let host = NetworkRunner(paired: { paired })
+    host.begin = { _ in host.launch(host: "host.local", args: ["-IBu", "-c", service], interface: .max) }
+    defer { host.stop() }
+    host.resume()
+    #expect(!host.active)
+    host.invite()
+    #expect(host.active && host.inviting && host.wanted == [.mac])
+    try await until { !host.invitation.isEmpty }
+    #expect(host.invitation == "only-a-fixture" && !host.inviting)
+    // Nobody came, so it stops listening.
+    host.send("close")
+    try await until { !host.active }
+    #expect(!host.active && host.problem.isEmpty)
+    host.invite()
+    try await until { !host.invitation.isEmpty }
+    paired = true
+    host.send("pair")
+    try await until { host.invitation.isEmpty }
+    #expect(host.active && !host.stopping && host.clients.map(\.name) == ["Air"])
+    // The last one is removed.
+    paired = false
+    host.send("revoke")
+    try await until { !host.active }
+    #expect(!host.active && host.problem.isEmpty)
+}
+
+@Test @MainActor func aPairedMacIsServedAgainAfterARestart() async throws {
     let name = "macbuildtools-tests-accept"
     forget(name)
     let defaults = try #require(UserDefaults(suiteName: name))
     defer { forget(name) }
-    func saved() -> [String] { defaults.stringArray(forKey: "acceptsWork") ?? [] }
-    #expect(NetworkRunner(defaults: defaults).wanted.isEmpty)
     defaults.set(["mac", "gone"], forKey: "acceptsWork")
-    let host = NetworkRunner(defaults: defaults)
+    let host = NetworkRunner(defaults: defaults, paired: { true })
     #expect(host.wanted == [.mac])
     // The service fails at first, as before the network is up, and is tried again.
     var starts = 0
@@ -106,17 +133,21 @@ import Testing
     }
     host.resume()
     for _ in 0..<60 where host.active { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(host.problem == "No network\n" && saved() == ["mac", "gone"])
+    #expect(host.problem == "No network\n")
     for _ in 0..<160 where starts < 2 { try await Task.sleep(for: .milliseconds(50)) }
     #expect(starts == 2 && host.active)
-    // Quitting is not turning it off.
     host.stop()
     for _ in 0..<60 where host.active { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(host.wanted == [.mac] && NetworkRunner(defaults: defaults).wanted == [.mac])
-    host.turnOff()
-    #expect(NetworkRunner(defaults: defaults).wanted.isEmpty)
-    host.resume()
-    #expect(starts == 2 && !host.active)
+    // Paired while an earlier version's switch was off: nothing listens until the person says so.
+    defaults.set([String](), forKey: "acceptsWork")
+    let earlier = NetworkRunner(defaults: defaults, paired: { true })
+    earlier.begin = { _ in starts += 1 }
+    earlier.resume()
+    #expect(earlier.undecided && starts == 2)
+    earlier.invite()
+    #expect(!earlier.inviting && starts == 2)
+    earlier.decide(keep: true)
+    #expect(!earlier.undecided && starts == 3 && defaults.stringArray(forKey: "acceptsWork") == ["mac"])
 }
 
 @Test @MainActor func hookChangesAreShown() async throws {

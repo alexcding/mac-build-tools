@@ -56,6 +56,8 @@ class RecordTests(unittest.TestCase):
             "NoteTests/testAdds": "passed", "NoteTests/testSaves": "failed", "SyncTests/testBadge()": "passed",
             "parses()": "failed", "Reads a file": "passed"})
         self.assertIn("XCTAssertEqual", tests["NoteTests/testSaves"]["message"])
+        self.assertTrue(tests["NoteTests/testSaves"]["message"].endswith('to ("b") (NoteTests.swift:12)'))
+        self.assertEqual(records.shorter("x" * 400 + " (NoteTests.swift:12)"), "x" * 279 + " (NoteTests.swift:12)")
         self.assertIn("ParseTests.swift:3:5", tests["parses()"]["message"])
         self.assertEqual(tests["NoteTests/testSaves"]["seconds"], 1.5)
         self.assertEqual((data["project"], data["code"], data["branch"]), ("Demo", 65, self.root.name))

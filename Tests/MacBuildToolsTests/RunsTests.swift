@@ -103,15 +103,25 @@ private var processStart: Double {
     try record("LIVE", ["started": processStart, "pid": getpid(), "phase": "Testing", "engine": "tart", "branch": "sync-engine",
                         "tests": tests("ppppppppppppppppppr")], in: folder)
     try record("A", ["scheme": "Cascade", "project": "Cascade", "branch": "test-runners", "started": now - 300, "ended": now - 200, "code": 0, "tests": tests("pppppppp")], in: folder)
-    try record("B", ["branch": "release-4.2", "host": "mini", "started": now - 2400, "ended": now - 2100, "code": 65,
+    try record("B", ["branch": "release-4.2", "host": "mini", "repository": "orbit", "path": tmp.path + "/Orbit.xcodeproj", "root": tmp.path, "started": now - 2400, "ended": now - 2100, "code": 65,
                      "tests": tests("ppfppppfppppppppppppppppppppppp")], in: folder)
     try record("C", ["scheme": "Fieldnotes", "branch": "search-index", "started": now - 90000, "ended": now - 89900, "code": 130, "stopped": true], in: folder)
     let peers = tmp.appendingPathComponent("Runners")
     try FileManager.default.createDirectory(at: peers, withIntermediateDirectories: true)
     try Data("{\"pin\":\"abc\"}".utf8).write(to: peers.appendingPathComponent("mini.json"))
+    try record("D", ["scheme": "Fieldnotes", "host": "mini", "repository": "notes", "started": now - 9000, "ended": now - 8900, "code": 0, "tests": tests(String(repeating: "p", count: 214))], in: folder)
+    func work(_ on: Bool, _ projects: String) throws -> PairedMacs {
+        let base = tmp.appendingPathComponent(UUID().uuidString), folder = base.appendingPathComponent("Runners")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: peers, to: folder)
+        try Data("{\"on\":\(on),\"host\":\"mini\",\"projects\":{\(projects)}}".utf8).write(to: base.appendingPathComponent("agents.json"))
+        return PairedMacs(directory: folder)
+    }
+    let used = try work(true, #""cascade":{"name":"Cascade","path":"/src/Cascade"},"orbit":{"name":"Orbit","path":"/src/Orbit","apps":false},"notes":{"name":"Fieldnotes","path":"/src/Fieldnotes"},"new":{"name":"Tiny","path":"/src/Tiny"}"#)
+    let fresh = try work(true, ""), off = try work(false, ""), alone = PairedMacs(directory: tmp.appendingPathComponent("Nobody"))
     let store = RunStore(directory: folder)
     await store.load()
-    #expect(store.running.map(\.id) == ["LIVE"] && store.finished.count == 3)
+    #expect(store.running.map(\.id) == ["LIVE"] && store.finished.count == 4)
     #expect(store.expected(try #require(store.running.first)) == 31)
 
     func tree(_ name: String, _ state: BuildCache.Worktree.State, _ days: Double) -> BuildCache.Worktree {
@@ -122,29 +132,30 @@ private var processStart: Double {
         "/src/Orbit.xcworkspace": .init(packages: 18, worktrees: [tree("onboarding-v2", .ready, 0.3), tree("release-4.2", .differs(["alpha", "beta"]), 0), tree("sync-engine", .ready, 1), tree("tidy-settings", .waiting, 0)])
     ], usage: .init(bytes: 3_435_973_837, snapshots: 3, report: .init(hits: 34, misses: 2, mapped: false), prepared: 12))
 
-    try record("OPEN", ["kind": "app", "opened": true, "scheme": "Cascade", "path": "/src/fix-sidebar/Cascade.xcodeproj", "branch": "fix-sidebar", "host": "mini",
+    try record("OPEN", ["kind": "app", "opened": true, "repository": "cascade", "scheme": "Cascade", "path": "/src/fix-sidebar/Cascade.xcodeproj", "branch": "fix-sidebar", "host": "mini",
                         "started": processStart, "pid": getpid(), "phase": "Open"], in: folder)
-    try record("BUILD", ["kind": "app", "scheme": "Cascade", "path": "/src/Cascade.xcodeproj", "host": "mini",
+    try record("BUILD", ["kind": "app", "scheme": "Tiny", "path": "/src/Tiny.xcodeproj", "host": "mini", "repository": "new",
                          "started": processStart, "pid": getpid(), "phase": "Building", "now": "Compiling Cascade"], in: folder)
     await store.load()
     // The live window is a file the run replaces.
     let window = NSImage(size: NSSize(width: 1200, height: 760), flipped: false) { NSColor.systemTeal.setFill(); $0.fill(); return true }
     try window.tiffRepresentation.flatMap(NSBitmapImageRep.init)?.representation(using: .jpeg, properties: [:])?.write(to: folder.appendingPathComponent("OPEN.jpg"))
-    let sent = RemoteProjects(defaults: nil, projects: [
-        .init(path: "/src/Cascade.xcodeproj", worktree: "/src/fix-sidebar/Cascade.xcodeproj", scheme: "Cascade", server: "mini"),
-        .init(path: "/src/Orbit.xcworkspace")
-    ], choices: [
-        "/src/Cascade.xcodeproj": .init(places: [.init(path: "/src/Cascade.xcodeproj", branch: "main"), .init(path: "/src/fix-sidebar/Cascade.xcodeproj", branch: "fix-sidebar")], schemes: ["Cascade", "CascadeUI"]),
-        "/src/Orbit.xcworkspace": .init(places: [.init(path: "/src/Orbit.xcworkspace", branch: "main")], schemes: ["Orbit"])
-    ])
-    let noProjects = RemoteProjects(defaults: nil)
-
     let empty = RunStore(directory: tmp.appendingPathComponent("None")), none = BuildCacheMonitor(statuses: [:], usage: .init())
-    let pages: [(String, Dashboard.Page)] = [("empty-mini", .mac("mini", .projects)), ("mini", .mac("mini", .projects)), ("mini-cache", .mac("mini", .cache)), ("mini-tart", .mac("mini", .tart)),
-                                             ("mini-tester", .mac("mini", .cache)), ("app-open", .run("OPEN")), ("app-building", .run("BUILD")),
-                                             ("empty-mac", .here(.projects)), ("mac", .here(.projects)), ("empty-cache", .here(.cache)), ("cache", .here(.cache)),
-                                             ("empty-tart", .here(.tart)), ("tart", .here(.tart)), ("settings", .settings), ("branches", .project("/src/Orbit.xcworkspace")),
-                                             ("watch", .run("LIVE")), ("failed", .run("B"))]
+    let serving = NetworkRunner()
+    serving.clients = [.init(id: "a", name: "MacBook Air", state: "Testing", role: "tester"), .init(id: "b", name: "Studio", state: "Ready", role: "admin")]
+    serving.address = "studio.local:1"
+    try record("GOT", ["scheme": "Cascade", "started": processStart, "pid": getpid(), "phase": "Testing", "tests": tests("pppr"), "sender": ["id": "a", "name": "MacBook Air"]], in: folder)
+    await store.load()
+    let pages: [(String, Dashboard.Page?, PairedMacs, NetworkRunner)] = [
+        ("welcome", nil, alone, NetworkRunner()), ("serving", nil, alone, serving), ("serving-run", .run("GOT"), alone, serving),
+        ("first", nil, fresh, NetworkRunner()), ("first-off", nil, off, NetworkRunner()),
+        ("app-open", .project("cascade"), used, NetworkRunner()), ("app-building", .project("new"), used, NetworkRunner()),
+        ("failed", .project("orbit"), used, NetworkRunner()), ("passed", .project("notes"), used, NetworkRunner()),
+        ("empty-cache", .cache(nil), fresh, NetworkRunner()), ("cache", .cache(nil), used, NetworkRunner()), ("mini-cache", .cache("mini"), used, NetworkRunner()),
+        ("mini-tester", .cache("mini"), used, NetworkRunner()), ("mini-tart", .tart("mini"), used, NetworkRunner()),
+        ("empty-tart", .tart(nil), fresh, NetworkRunner()), ("tart", .tart(nil), used, NetworkRunner()),
+        ("settings", .settings, used, NetworkRunner()), ("settings-serving", .settings, alone, serving),
+        ("both", .run("GOT"), used, serving), ("branches", .branches("/src/Orbit.xcworkspace"), used, NetworkRunner()), ("watch", .run("LIVE"), used, NetworkRunner())]
     func disk(_ name: String, mac: Bool = false, ios: Bool = false) -> VMImage {
         .init(name: name + ".nosync", path: "/vm/" + name, bytes: 33_000_000_000, ios: ios, mac: mac, iosTests: ios,
               xcode: "27.3", added: 1_798_000_000)
@@ -160,30 +171,37 @@ private var processStart: Double {
             .write(to: URL(fileURLWithPath: "\(output)/tart-art.png"))
     }
     var opened: [Dashboard.Page?] = []
-    let bar = MenuBar(desktop: VirtualDesktop(), sent: .init(macs: PairedMacs(directory: peers), store: store, cache: cache),
-                      running: { store.running }, show: { opened.append($0) }, open: {})
+    let bar = MenuBar(desktop: VirtualDesktop(), sent: .init(macs: used, store: store, cache: cache), running: { store.running.filter { $0.sender == nil } }, show: { opened.append($0) }, open: {})
     bar.menuNeedsUpdate(bar.menu)
-    for index in [0, 3] { bar.menu.performActionForItem(at: index) }
-    #expect(opened == [.here(.projects), .mac("mini", .projects)])
-    #expect(bar.menu.items.prefix(6).map(\.title) == ["This Mac", "Build Cache", "", "mini", "Cascade", "Cascade"] && bar.menu.items.last?.title == "Quit")
+    #expect(bar.menu.items.prefix(7).map(\.title) == ["Use mini", used.explanation, "", "Cascade", "Fieldnotes", "Orbit", "Tiny"])
+    #expect(bar.menu.items.suffix(3).map(\.title) == ["Open Window", "Settings…", "Quit"])
+    bar.menu.performActionForItem(at: bar.menu.items.count - 2)
+    #expect(opened == [.settings])
     let rows = bar.menu.items.compactMap { $0.view as? ProjectRow }
-    #expect(rows.map(\.titles) == [["Show Window", "Stop"], ["Show Window", "Stop"]])
-    // One from another branch has a row of its own in the window.
-    #expect(sent.others(store.running, on: "mini", beside: sent.projects).map(\.id) == ["BUILD"])
-    if let output = ProcessInfo.processInfo.environment["MBT_PAGES"] {
-        for (index, row) in rows.enumerated() {
-            row.layoutSubtreeIfNeeded()
-            let rep = try #require(row.bitmapImageRepForCachingDisplay(in: row.bounds))
-            row.cacheDisplay(in: row.bounds, to: rep)
+    #expect(rows.map(\.titles) == [["Show", "More"], ["More"], ["See Why", "More"], ["Show", "More"]])
+    #expect((bar.menu.items[0].view as? UseItem)?.toggle.state == .on)
+    #expect(bar.choices(used).map(\.state) == [.on, .off, .on, .on] && bar.choices(off).map(\.state) == [.on, .off, .off, .off])
+    #expect(bar.menu.items.filter { $0.title == "Cascade" }.count == 1)
+    let both = MenuBar(desktop: VirtualDesktop(), sent: .init(macs: used, store: store, cache: cache), running: { store.running.filter { $0.id == "GOT" } }, open: {})
+    both.menuNeedsUpdate(both.menu)
+    #expect(both.menu.items.compactMap { $0.view as? ProjectRow }.map(\.titles).last == ["Show"])
+    let list = SentProject.list(used, store)
+    #expect(bar.options(list[2], used).map(\.state) == [.on, .off] && bar.options(list[0], used).first?.title == "Stop")
+    if let output {
+        for (index, view) in bar.menu.items.compactMap(\.view).enumerated() {
+            view.appearance = NSAppearance(named: .aqua)
+            view.layoutSubtreeIfNeeded()
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
             try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(output)/row\(index).png"))
         }
     }
-    let unset = MenuBar(desktop: VirtualDesktop(), sent: .init(macs: PairedMacs(directory: peers), store: store, cache: none), running: { [] }, open: {})
+    let unset = MenuBar(desktop: VirtualDesktop(), sent: .init(macs: alone, store: store, cache: none), running: { [] }, open: {})
     unset.menuNeedsUpdate(unset.menu)
-    #expect(unset.menu.items.prefix(4).map(\.title) == ["This Mac", "Build Cache", "", "mini"])
-    for (name, page) in pages {
+    #expect(unset.menu.items.first?.title == "Add a Mac…")
+    for (name, page, macs, runner) in pages {
         for (suffix, size, look) in [("", CGSize(width: 1120, height: 740), NSAppearance.Name.aqua), ("-small", CGSize(width: 850, height: 590), .darkAqua)] {
-            let view = NSHostingView(rootView: Dashboard(cache: name.hasPrefix("empty") ? none : cache, store: name.hasPrefix("empty") ? empty : store, macs: PairedMacs(directory: peers), library: name.hasPrefix("empty") ? VMImages(images: [], folder: nil) : library, projects: name.hasPrefix("empty") ? noProjects : sent, reports: ["mini": try report(name == "mini-tester" ? "tester" : "admin")], page: page))
+            let view = NSHostingView(rootView: Dashboard(runner: runner, cache: name.hasPrefix("empty") ? none : cache, store: name.hasPrefix("empty") ? empty : store, macs: macs, library: name.hasPrefix("empty") ? VMImages(images: [], folder: nil) : library, reports: ["mini": try report(name == "mini-tester" ? "tester" : "admin")], page: page))
             view.appearance = NSAppearance(named: look)
             view.frame = CGRect(origin: .zero, size: size)
             view.layoutSubtreeIfNeeded()
@@ -205,19 +223,19 @@ private var processStart: Double {
     let none = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let request = PageRequest()
     let host = NSHostingController(rootView: Dashboard(cache: BuildCacheMonitor(statuses: [:], usage: .init()), store: RunStore(directory: none), macs: PairedMacs(directory: none),
-                                                       library: VMImages(images: []), projects: RemoteProjects(defaults: nil), request: request))
+                                                       library: VMImages(images: []), request: request))
     let window = NSWindow(contentViewController: host)
     window.isReleasedWhenClosed = false
     window.titlebarAppearsTransparent = true
     window.styleMask.insert(.fullSizeContentView)
     window.setContentSize(NSSize(width: 1120, height: 740))
     func scrolls(_ view: NSView) -> [NSRect] { (view is NSScrollView ? [view.convert(view.bounds, to: nil)] : []) + view.subviews.flatMap(scrolls) }
-    for tab in [MacTab.projects, .tart, .cache] {
-        request.page = .here(tab)
+    for (tab, page) in [("home", Dashboard.Page.home), ("tart", .tart(nil)), ("cache", .cache(nil)), ("settings", .settings)] {
+        request.page = page
         try await Task.sleep(for: .milliseconds(300))
         host.view.layoutSubtreeIfNeeded()
         let places = scrolls(host.view)
-        #expect(places.count > 1 && places.allSatisfy { host.view.bounds.contains($0) }, "\(tab) \(places)")
+        #expect((tab == "home" || !places.isEmpty) && places.allSatisfy { host.view.bounds.contains($0) }, "\(tab) \(places)")
         guard let output = ProcessInfo.processInfo.environment["MBT_PAGES"] else { continue }
         let rep = try #require(host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
         host.view.cacheDisplay(in: host.view.bounds, to: rep)
@@ -241,19 +259,19 @@ private func report(_ role: String) throws -> HostReport {
     return try JSONDecoder().decode(HostReport.self, from: JSONSerialization.data(withJSONObject: value))
 }
 
-@Test @MainActor func testsGoToTheServerSwitchedOn() throws {
+@Test @MainActor func oneChoiceSaysWhereTestsRun() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let peers = root.appendingPathComponent("Runners"), file = root.appendingPathComponent("default-server")
+    let peers = root.appendingPathComponent("Runners")
     try FileManager.default.createDirectory(at: peers, withIntermediateDirectories: true)
-    for name in ["mini", "studio"] { try Data("{\"pin\":\"abc\"}".utf8).write(to: peers.appendingPathComponent(name + ".json")) }
+    try Data("{\"pin\":\"abc\"}".utf8).write(to: peers.appendingPathComponent("mini.json"))
     let macs = PairedMacs(directory: peers)
-    #expect(macs.chosen == nil)
-    macs.choose("mini")
-    macs.choose("studio")
-    #expect(try macs.chosen == "studio" && String(contentsOf: file, encoding: .utf8) == "studio")
-    macs.choose(nil)
-    #expect(macs.chosen == nil && !FileManager.default.fileExists(atPath: file.path))
+    #expect(!macs.on && macs.used?.id == "mini")
+    for (name, expected) in [("mini\n", "mini"), ("gone", nil)] as [(String, String?)] {
+        try name.write(to: root.appendingPathComponent("agents-host"), atomically: true, encoding: .utf8)
+        macs.reload()
+        #expect((macs.on ? macs.used?.id : nil) == expected)
+    }
 }
 
 @Test func onlyTheRunsOwnWindowsAreInAPicture() throws {
@@ -311,4 +329,54 @@ private func report(_ role: String) throws -> HostReport {
         }
     }
     #expect(try corners().allSatisfy { $0 < 0.3 })
+}
+
+/// Every switch and choice, pressed as in the menu, down to the files Claude reads. MBT_TEST_HOME is an empty folder that stands in for the home folder.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["MBT_TEST_HOME"] != nil))
+@MainActor func theMenusSwitchChangesTheAgentsOwnFiles() async throws {
+    let home = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MBT_TEST_HOME"]))
+    try #require(try FileManager.default.contentsOfDirectory(atPath: home.path).isEmpty)
+    for name in ["HOME", "CFFIXED_USER_HOME"] { setenv(name, home.path, 1) }
+    let base = home.appendingPathComponent("Library/Application Support/MacBuildTools/Network"), peers = base.appendingPathComponent("Runners")
+    for folder in [peers, home.appendingPathComponent(".claude")] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+    try Data("{\"pin\":\"\(String(repeating: "a", count: 64))\",\"host\":\"127.0.0.1\",\"port\":9,\"id\":\"i\",\"token\":\"t\"}".utf8).write(to: peers.appendingPathComponent("mini.json"))
+    let project = String(repeating: "b", count: 32)
+    try Data("{\"projects\":{\"\(project)\":{\"name\":\"Orbit\",\"path\":\"/src/Orbit\"}}}".utf8).write(to: base.appendingPathComponent("agents.json"))
+    let settings = home.appendingPathComponent(".claude/settings.json"), skill = home.appendingPathComponent(".claude/skills/mac-build-tools/SKILL.md")
+    try Data("{\"model\":\"x\"}".utf8).write(to: settings)
+    let macs = PairedMacs(directory: peers), store = RunStore(directory: base.appendingPathComponent("Runs"))
+    await store.load()
+    let bar = MenuBar(desktop: VirtualDesktop(), sent: .init(macs: macs, store: store, cache: BuildCacheMonitor()), running: { [] }, open: {})
+    func settled() async throws {
+        for _ in 0..<200 where macs.changing { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(!macs.changing && macs.problem.isEmpty, "\(macs.problem)")
+        bar.menuNeedsUpdate(bar.menu)
+    }
+    func press(_ items: [NSMenuItem], _ title: String) async throws {
+        let item = try #require(items.first { $0.title == title })
+        NSApplication.shared.sendAction(try #require(item.action), to: item.target, from: item)
+        try await settled()
+    }
+    func flip() async throws { try #require(bar.menu.items[0].view as? UseItem).toggle.performClick(nil); try await settled() }
+    func hooked() throws -> Bool { try String(contentsOf: settings, encoding: .utf8).contains("mac-build-tools") || FileManager.default.fileExists(atPath: skill.path) }
+    func row() throws -> SentProject { try #require(SentProject.list(macs, store).first) }
+    bar.menuNeedsUpdate(bar.menu)
+    #expect(try !macs.on && !hooked())
+    try await flip()
+    #expect(try macs.on && hooked() && macs.kinds == "Tests and apps")
+    try await press(bar.choices(macs), "Apps")
+    #expect(macs.on && macs.kinds == "Tests")
+    try await press(bar.options(row(), macs), "Run tests on mini")
+    #expect(try !row().tests && String(contentsOf: skill, encoding: .utf8).contains("/src/Orbit"))
+    try await press(bar.choices(macs), "Tests")
+    #expect(try !macs.on && !hooked())
+    try await press(bar.choices(macs), "Apps")
+    #expect(try macs.on && hooked() && macs.kinds == "Apps")
+    // The other Mac does not answer, which is said although the project is gone.
+    macs.remove(project)
+    for _ in 0..<200 where macs.changing { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(SentProject.list(macs, store).isEmpty && macs.problem.contains("copy on mini could not be deleted"))
+    bar.menuNeedsUpdate(bar.menu)
+    try await flip()
+    #expect(try !macs.on && !hooked() && String(contentsOf: settings, encoding: .utf8).contains("model"))
 }

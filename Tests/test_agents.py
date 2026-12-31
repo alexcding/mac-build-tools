@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from Scripts import network
 import agents
+import runner_choices as choices
 import runner_wire as wire
 
 
@@ -36,7 +37,7 @@ class AgentsTests(unittest.TestCase):
         return text.getvalue()
 
     def test_what_goes_to_the_other_mac(self):
-        agents.choice().write_text("mini")
+        (wire.BASE / "agents-host").write_text("mini")
         base = "xcodebuild test -project mac/App.xcodeproj -scheme App"
         run = "test --host mini --project mac/App.xcodeproj --scheme App"
         for line, words in (
@@ -103,7 +104,7 @@ class AgentsTests(unittest.TestCase):
         agents.choose("mini", self.home)
         now = json.loads(claude.read_text())
         self.assertEqual((list(now), len(now["hooks"]["PreToolUse"]), now["hooks"]["PreToolUse"][0]), (list(before), 2, own))
-        self.assertEqual((claude.stat().st_mode & 0o777, agents.host()), (0o640, "mini"))
+        self.assertEqual((claude.stat().st_mode & 0o777, choices.host()), (0o640, "mini"))
         words = [self.home / folder / "mac-build-tools/SKILL.md" for folder in (".claude/skills", ".agents/skills")]
         self.assertTrue(all("--host mini" in path.read_text() for path in words))
         # What is shown is what was written.
@@ -112,22 +113,69 @@ class AgentsTests(unittest.TestCase):
         self.assertIn(json.dumps(now["hooks"]["PreToolUse"][1], indent=2), text)
         self.assertTrue(all(path.read_text().strip() in text for path in words))
         agents.choose(None, self.home)
-        self.assertEqual((json.loads(claude.read_text()), json.loads(codex.read_text()), agents.host()), (before, {"hooks": {}}, None))
+        self.assertEqual((json.loads(claude.read_text()), json.loads(codex.read_text()), choices.host()), (before, {"hooks": {}}, None))
         self.assertFalse(any(path.parent.exists() for path in words))
         # What cannot be read, or is someone's own, is never written over, and the switch stays off.
         words[1].parent.mkdir(parents=True)
         words[1].write_text("my own skill")
         with self.assertRaisesRegex(ValueError, "Another skill"):
             agents.choose("mini", self.home)
-        self.assertEqual((json.loads(claude.read_text()), agents.host()), (before, None))
+        self.assertEqual((json.loads(claude.read_text()), choices.host()), (before, None))
         words[1].unlink()
         codex.write_text("{ // mine\n}")
         with self.assertRaisesRegex(ValueError, "left as it is"):
             agents.choose("mini", self.home)
         self.assertEqual((json.loads(claude.read_text()), codex.read_text()), (before, "{ // mine\n}"))
 
+    def test_tests_and_apps_are_chosen_apart_and_for_one_project(self):
+        test, app = "xcodebuild test -project mac/App.xcodeproj -scheme App", "open /x/Build/Products/Debug/App.app"
+        (self.home / ".claude").mkdir()
+        words = self.home / ".claude/skills/mac-build-tools/SKILL.md"
+        def goes():
+            return bool(self.told(test)), bool(self.told(app))
+        def installed():
+            return agents.MARK in (self.home / ".claude/settings.json").read_text(), words.exists()
+        agents.choose("mini", self.home)
+        self.assertEqual((goes(), installed(), (wire.BASE / "agents-host").exists()), ((True, True), (True, True), False))
+        agents.allow(self.home, apps=False)
+        self.assertEqual((goes(), "Mac apps" in words.read_text(), choices.host("run")), ((True, False), False, None))
+        # With neither left the switch is off, and nothing of it stays behind.
+        agents.allow(self.home, tests=False)
+        self.assertEqual((goes(), installed(), choices.read()["on"], choices.read()["host"]), ((False, False), (False, False), False, "mini"))
+        agents.choose("mini", self.home)
+        self.assertEqual(goes(), (True, True))
+        # Its worktrees are the same project.
+        key = choices.sent(self.project, "mac/App.xcodeproj")
+        self.assertEqual({name: choices.read()["projects"][key][name] for name in ("name", "path")}, dict(name="App", path=str(self.project)))
+        agents.allow(self.home, key, tests=False)
+        self.assertEqual((goes(), f"Tests of `{self.project}`" in words.read_text()), ((False, True), True))
+        with patch.object(Path, "cwd", return_value=self.project):
+            self.assertIsNone(network.selected_server())
+        choices.sent(self.project, "Other.xcodeproj")
+        self.assertEqual((choices.read()["projects"][key]["name"], choices.read()["projects"][key]["tests"]), ("App", False))
+        agents.forget(key, self.home)
+        self.assertEqual((goes(), choices.read()["projects"], "as if this skill" in words.read_text()), ((True, True), {}, False))
+        with self.assertRaisesRegex(ValueError, "Unknown project"):
+            agents.allow(self.home, "0" * 32, tests=True)
+
+    def test_the_earlier_choice_for_ones_own_tests_stands_until_the_switch_is_used(self):
+        (self.home / ".claude").mkdir()
+        old = wire.BASE / "default-server"
+        old.write_text("mini")
+        with patch.object(Path, "cwd", return_value=self.project):
+            self.assertEqual((network.selected_server(), choices.host("test")), ("mini", None))
+            key = choices.sent(self.project, "App.xcodeproj")
+            self.assertEqual(network.selected_server(), "mini")
+            agents.allow(self.home, key, tests=False)
+            self.assertIsNone(network.selected_server())
+            agents.allow(self.home, key, tests=True)
+            agents.choose("mini", self.home)
+            agents.choose(None, self.home)
+            self.assertIsNone(network.selected_server())
+        self.assertFalse(old.exists())
+
     def test_the_installed_line_stops_only_what_it_should(self):
-        agents.choice().write_text("mini")
+        (wire.BASE / "agents-host").write_text("mini")
         tool = self.root / "it's a tool"
         tool.write_text("#!/bin/sh\ncat > \"$(dirname \"$0\")/got\"\necho no >&2\nexit 2\n")
         tool.chmod(0o755)

@@ -42,6 +42,11 @@ struct TestRun: Identifiable, Decodable, Equatable, Sendable {
     var stopped: Bool?
     var result: String?
     var problem: String?
+    /// The same for every worktree of a repository. A run from before 0.3.7 has none.
+    var repository: String?
+    var root: String?
+    var plan: String?
+    var os: String?
     let tests: [Test]
 
     static var directory: URL { RunnerLocations.file.deletingLastPathComponent().appendingPathComponent("Runs") }
@@ -89,6 +94,33 @@ struct TestRun: Identifiable, Decodable, Equatable, Sendable {
         case .passed: return tests.isEmpty ? "Passed" : "\(passed) passed"
         case .failed: return failed > 0 ? "\(failed) of \(tests.count) failed" : "Couldn’t finish"
         }
+    }
+
+    /// The one line under a project's name.
+    func line(alive: Bool, now: Date = Date()) -> String {
+        let outcome = outcome(alive: alive)
+        if isApp {
+            switch outcome {
+            case .running where phase == "Open":
+                return "App open, " + Duration.seconds(max(60, now.timeIntervalSince(started))).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
+            case .running: return phase == "Queued" ? "Waiting to open" : "Opening the app"
+            case .failed: return opened == true ? "App quit with an error" : "App couldn’t open"
+            default: return "App closed"
+            }
+        }
+        switch outcome {
+        case .running: return tests.isEmpty ? (phase == "Queued" ? "Waiting to test" : phase + "…") : "Testing, \(passed) passed" + (failed > 0 ? ", \(failed) failed" : "")
+        case .passed: return tests.isEmpty ? "Tests passed" : "\(passed) test\(passed == 1 ? "" : "s") passed"
+        case .failed: return failed > 0 ? "\(failed) of \(tests.count) test\(tests.count == 1 ? "" : "s") failed" : "Tests couldn’t finish"
+        case .stopped: return "Tests stopped"
+        }
+    }
+
+    /// What it takes to do the same again, or nil once its folder is gone.
+    var again: [String]? {
+        guard let host, let root, !root.isEmpty, path.hasPrefix(root + "/"), FileManager.default.fileExists(atPath: path) else { return nil }
+        return [isApp ? "run" : "test", "--host", host, "--project", String(path.dropFirst(root.count + 1)), "--scheme", scheme]
+            + [("--plan", plan), ("--ios", device), ("--os", os)].flatMap { key, value in value.map { $0.isEmpty ? [] : [key, $0] } ?? [] }
     }
 
     /// A test sent by another Mac runs inside the sharing service, which stays up.
@@ -152,6 +184,44 @@ final class RunStore: ObservableObject {
     }
 }
 
+/// What goes to another Mac, written by runner_choices.py.
+struct SentWork: Decodable, Equatable, Sendable {
+    struct Project: Decodable, Equatable, Sendable {
+        let name: String
+        let path: String
+        var tests: Bool?
+        var apps: Bool?
+        var used: Double?
+    }
+    var on = false
+    var host: String?
+    var tests = true
+    var apps = true
+    var projects: [String: Project] = [:]
+
+    init() {}
+    private enum Keys: String, CodingKey { case on, host, tests, apps, projects }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: Keys.self)
+        on = try values.decodeIfPresent(Bool.self, forKey: .on) ?? false
+        host = try values.decodeIfPresent(String.self, forKey: .host)
+        tests = try values.decodeIfPresent(Bool.self, forKey: .tests) ?? true
+        apps = try values.decodeIfPresent(Bool.self, forKey: .apps) ?? true
+        projects = try values.decodeIfPresent([String: Project].self, forKey: .projects) ?? [:]
+    }
+
+    static func load(_ folder: URL) -> Self {
+        if let data = try? Data(contentsOf: folder.appendingPathComponent("agents.json")), let work = try? JSONDecoder().decode(Self.self, from: data) { return work }
+        var work = Self()
+        // Before 0.3.7 the choice was one name.
+        if let name = (try? String(contentsOf: folder.appendingPathComponent("agents-host"), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            work.on = true
+            work.host = name
+        }
+        return work
+    }
+}
+
 /// Macs this one can send tests to. Their tokens stay in the files.
 @MainActor
 final class PairedMacs: ObservableObject {
@@ -162,14 +232,13 @@ final class PairedMacs: ObservableObject {
     private struct Peer: Decodable { let pin: String }
     @Published private(set) var macs: [Mac] = []
     @Published private(set) var nearby: Set<String>?
-    /// Where `mbt test` goes when it names no Mac. Nil is this Mac.
-    @Published private(set) var chosen: String?
-    /// Where Claude and Codex send full tests and Mac apps. Nil is this Mac.
-    @Published private(set) var agents: String?
-    @Published private(set) var agentsProblem = ""
-    @Published private(set) var settingAgents = false
+    @Published private(set) var work = SentWork()
+    @Published private(set) var problem = ""
+    @Published private(set) var changing = false
+    /// A project whose test or app is starting again, and what went wrong with it.
+    @Published private(set) var starting: Set<String> = []
+    @Published private(set) var problems: [String: String] = [:]
     let directory: URL
-    private var choice: URL { directory.deletingLastPathComponent().appendingPathComponent("default-server") }
     private var searched = Date.distantPast
     private var searching = false
 
@@ -186,32 +255,73 @@ final class PairedMacs: ObservableObject {
             return Mac(id: file.deletingPathExtension().lastPathComponent, pin: peer.pin)
         }.sorted { $0.id < $1.id }
         if next != macs { macs = next; searched = .distantPast }
-        let name = (try? String(contentsOf: choice, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let now = name.flatMap { name in next.contains { $0.id == name } ? name : nil }
-        if now != chosen { chosen = now }
-        let set = (try? String(contentsOf: directory.deletingLastPathComponent().appendingPathComponent("agents-host"), encoding: .utf8))?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let helped = set.flatMap { name in next.contains { $0.id == name } ? name : nil }
-        if helped != agents { agents = helped }
+        let set = SentWork.load(directory.deletingLastPathComponent())
+        if set != work { work = set }
     }
 
-    /// Adds or takes away the hook and skill in Claude's and Codex's own settings.
-    func sendAgents(_ name: String?) {
-        guard !settingAgents else { return }
-        settingAgents = true
-        agentsProblem = ""
+    /// The Mac the switch is for. A Mac that is no longer paired gives way to one that is.
+    var used: Mac? { macs.first { $0.id == work.host } ?? macs.first }
+    var on: Bool { work.on && macs.contains { $0.id == work.host } }
+
+    /// On adds the hook and skill to Claude's and Codex's own settings, off takes them away.
+    func use(_ name: String?) { change(name.map { ["--host", $0] } ?? ["--off"]) }
+    func use(_ name: String, only kind: String) { change(["--host", name] + ["tests", "apps"].flatMap { ["--" + $0, $0 == kind ? "on" : "off"] }) }
+    func allow(_ kind: String, _ on: Bool, project: String? = nil) {
+        change(["--" + kind, on ? "on" : "off"] + (project.map { ["--project", $0] } ?? []))
+    }
+    /// Its choices, its results and its copies on the other Mac go. Its own files stay.
+    func remove(_ project: String) { problems[project] = nil; change(["--remove", project], about: project) }
+
+    private func change(_ arguments: [String], about project: String? = nil) {
+        guard !changing else { return }
+        changing = true
+        problem = ""
         Task {
-            let failure = await Task.detached { PairSheet.run(["agents"] + (name.map { ["--host", $0] } ?? ["--off"])) }.value
-            settingAgents = false
-            agentsProblem = failure?.replacingOccurrences(of: "Mac Build Tools runner failed. ", with: "") ?? ""
+            let (failed, text) = await Task.detached { PairSheet.told(["agents"] + arguments) }.value
+            let failure = failed ? Self.plain(text) : ""
+            changing = false
+            if let project {
+                problems[project] = failure.isEmpty ? nil : failure
+                // The project is gone from the list, so this is said under the switch.
+                if !failed, text.contains("could not be deleted") { problem = text }
+            } else { problem = failure }
             reload()
         }
     }
 
-    func choose(_ name: String?) {
-        if let name { try? name.write(to: choice, atomically: true, encoding: .utf8) }
-        else { try? FileManager.default.removeItem(at: choice) }
-        reload()
+    nonisolated private static func plain(_ text: String) -> String {
+        text.replacingOccurrences(of: "Mac Build Tools runner failed. ", with: "")
+    }
+
+    /// Runs the project's last test, or opens its app, once more with what is on disk now.
+    func again(_ run: TestRun) {
+        guard let project = run.repository, let arguments = run.again, let root = run.root, !starting.contains(project) else { return }
+        let process = Process(), errors = Pipe()
+        process.executableURL = toolURL
+        process.arguments = arguments
+        process.currentDirectoryURL = URL(fileURLWithPath: root)
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errors
+        problems[project] = nil
+        do { try process.run() } catch { problems[project] = error.localizedDescription; return }
+        starting.insert(project)
+        Task {
+            // Its own record shows it from here. The button is back once that had time to appear.
+            try? await Task.sleep(for: .seconds(3))
+            starting.remove(project)
+        }
+        Task {
+            let text = await Task.detached {
+                // Read to the end, so the command never waits on a full pipe.
+                var tail = Data()
+                while case let data = errors.fileHandleForReading.availableData, !data.isEmpty { tail = Data((tail + data).suffix(2000)) }
+                process.waitUntilExit()
+                return String(decoding: tail, as: UTF8.self)
+            }.value
+            // A failed test has its results. This is what kept it from running.
+            if let line = text.split(separator: "\n").last(where: { $0.hasPrefix("Mac Build Tools runner failed. ") }) { problems[project] = Self.plain(String(line)) }
+        }
     }
 
     /// Looks on the network only when there is a paired Mac to look for, at most once a minute.
@@ -250,7 +360,7 @@ struct PairSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Add a Mac").font(.title2.bold())
-                Text("On the other Mac, open Mac Build Tools, select This Mac and turn on Accept work. Then open Settings, choose Invite a Mac or Manage, and make a new invitation. It works once and expires in five minutes.")
+                Text("On the other Mac, open Mac Build Tools and choose Settings, then Invite a Mac. Copy the invitation and paste it here. It works once, within five minutes.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Form {
@@ -286,6 +396,11 @@ struct PairSheet: View {
 
     /// Returns what went wrong, or nothing.
     nonisolated static func run(_ arguments: [String], input: String = "") -> String? {
+        let (failed, text) = told(arguments, input: input)
+        return failed ? text : nil
+    }
+
+    nonisolated static func told(_ arguments: [String], input: String = "") -> (failed: Bool, text: String) {
         do {
             let process = Process(), stdin = Pipe(), output = Pipe()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -299,8 +414,7 @@ struct PairSheet: View {
             try? stdin.fileHandleForWriting.close()
             let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             process.waitUntilExit()
-            return process.terminationStatus == 0 ? nil
-                : String(text.trimmingCharacters(in: .whitespacesAndNewlines).suffix(300))
-        } catch { return (error as? Failure)?.description ?? error.localizedDescription }
+            return (process.terminationStatus != 0, String(text.trimmingCharacters(in: .whitespacesAndNewlines).suffix(300)))
+        } catch { return (true, (error as? Failure)?.description ?? error.localizedDescription) }
     }
 }

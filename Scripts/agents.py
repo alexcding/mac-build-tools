@@ -9,24 +9,12 @@ import shlex
 import sys
 import tempfile
 
-import runner_wire as wire
+import runner_choices as choices
 
 MARK = "mac-build-tools-agents"
 LOCAL = "MBT_LOCAL=1"
 AGENTS = {"Claude": (".claude", "settings.json", ".claude/skills"), "Codex": (".codex", "hooks.json", ".agents/skills")}
 TOOLS = "Bash|mcp__.*__(RunAllTests|RunSomeTests|RunProject)"
-
-
-def choice():
-    return wire.BASE / "agents-host"
-
-
-def host():
-    with contextlib.suppress(OSError):
-        name = choice().read_text().strip()
-        if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}", name) and (wire.BASE / "Runners" / (name + ".json")).exists():
-            return name
-    return None
 
 
 def tool():
@@ -263,10 +251,12 @@ def asked(call, name):
 
 def hook(stream):
     """Exit 2 stops the agent's command and gives it the text. Anything unexpected lets it run."""
-    name = host()
+    name = choices.host()
     try:
         call = json.load(stream)
         found = asked(call, name) if name and isinstance(call, dict) else None
+        if found and not choices.host(found[0], found[1]):
+            found = None
     except Exception:  # an agent is never held up by a mistake here
         return 0
     if not found:
@@ -293,28 +283,41 @@ def entry(agent):
     return {**({"matcher": TOOLS} if agent == "Claude" else {}), "hooks": [{"type": "command", "command": line, "timeout": 20}]}
 
 
-def skill(name):
+def skill(name, values=None):
+    values = values or choices.read()
     path = shlex.quote(str(tool()))
+    tests, apps = values["tests"], values["apps"]
+    what = "Xcode tests and Mac apps" if tests and apps else "Xcode tests" if tests else "Mac apps"
+    use = " or ".join((["a full test suite", "UI tests"] if tests else []) + (["a built Mac app"] if apps else []))
+    lines = []
+    if tests:
+        lines.append(f"""- Tests: `{path} test --host {name} --project App.xcodeproj --scheme App`. Add `--plan PLAN` for another test plan.
+- iPhone or iPad tests: add `--ios "iPhone 17"`. They run on a new simulator there.""")
+    if apps:
+        lines.append(f"""- Open a Mac app: `{path} run --host {name} --project App.xcodeproj --scheme App`. Run it in the background: it lasts as long as the app
+  is open. Interrupt it to close the app. Its window shows in Mac Build Tools on this Mac.""")
+    kept = [f"- {', '.join(word for word, kind in (('Tests', 'tests'), ('Mac apps', 'apps')) if item.get(kind) is False)} of `{item.get('path')}` and its worktrees"
+            for item in values["projects"].values() if item.get("tests") is False or item.get("apps") is False]
+    if kept:
+        lines.append("\nThese run on this Mac, as if this skill were not here:\n\n" + "\n".join(sorted(kept)))
+    result = """
+A test run always runs the whole scheme or plan and can take many minutes. Several can run
+there at once, and one that has to wait says `Queued` and starts by itself. It exits
+with 0 when all passed, prints Xcode's output, and names the result bundle on the line that starts with `Result`.
+""" if tests else ""
     return f"""---
 name: mac-build-tools
-description: Run Xcode tests and Mac apps on the paired Mac "{name}" instead of this one. Use before running a full test suite, UI tests or a built Mac app from any Xcode project.
+description: Run {what} on the paired Mac "{name}" instead of this one. Use before running {use} from any Xcode project.
 ---
 <!-- {MARK}: written by Mac Build Tools, and removed when its switch is turned off -->
 
-Someone is working at this Mac. Full test suites, UI tests and Mac apps are built and run on `{name}`. Builds, `swift test`, and a few
+Someone is working at this Mac. {what} are built and run on `{name}`. Builds, `swift test`, and a few
 named unit tests (`-only-testing:Target/Type`) run here.
 
-Run from the Git root. The project path is relative to it, and uncommitted changes are sent too.
+Run from the Git root. The project path is relative to it, and uncommitted changes are sent too. `.xcworkspace` works as the project too.
 
-- Tests: `{path} test --host {name} --project App.xcodeproj --scheme App`. Add `--plan PLAN` for another test plan.
-- iPhone or iPad tests: add `--ios "iPhone 17"`. They run on a new simulator there.
-- Open a Mac app: `{path} run --host {name} --project App.xcodeproj --scheme App`. Run it in the background: it lasts as long as the app
-  is open. Interrupt it to close the app. Its window shows in Mac Build Tools on this Mac.
-
-`.xcworkspace` works as the project too. A test run always runs the whole scheme or plan and can take many minutes. Several can run
-there at once, and one that has to wait says `Queued` and starts by itself. It exits
-with 0 when all passed, prints Xcode's output, and names the result bundle on the line that starts with `Result`.
-
+{chr(10).join(lines)}
+{result}
 If `{name}` is busy or cannot be reached, say so and ask. Do not fall back to this Mac.
 """
 
@@ -350,7 +353,7 @@ def without(settings):
     return settings
 
 
-def install(name, home=None):
+def install(name, home=None, values=None):
     """Bring each agent on this Mac to the choice. A name turns it on, None off."""
     home = home or Path.home()
     changes, done = [], []
@@ -380,7 +383,7 @@ def install(name, home=None):
             write(path, json.dumps(after, indent=2, ensure_ascii=False) + "\n")
         if name:
             words.parent.mkdir(parents=True, exist_ok=True)
-            write(words, skill(name))
+            write(words, skill(name, values))
         elif words.exists() and not theirs:
             words.unlink()
             with contextlib.suppress(OSError):
@@ -401,10 +404,32 @@ def shown(name, home=None):
     return "\n\n\n".join(parts) or "Neither Claude Code nor Codex is set up on this Mac."
 
 
-def choose(name, home=None):
-    done = install(name, home)
-    if name:
-        choice().write_text(name)
-    else:
-        choice().unlink(missing_ok=True)
-    return done
+def choose(name, home=None, **kinds):
+    """Use that Mac, or None to run everything here as without this app. kinds are tests and apps."""
+    with choices.change() as values:
+        values.update(kinds, on=bool(name), host=name or values["host"])
+        if name and not (values["tests"] or values["apps"]):
+            # Turned on again after both were taken away.
+            values.update(tests=True, apps=True)
+        done = install(name, home, values)
+        (choices.wire.BASE / "default-server").unlink(missing_ok=True)
+        return done
+
+
+def allow(home=None, project=None, **kinds):
+    """Which work goes away, for one project or for all. With neither left the switch is off."""
+    with choices.change() as values:
+        if project is not None and project not in values["projects"]:
+            raise ValueError("Unknown project.")
+        (values["projects"][project] if project else values).update(kinds)
+        if not values["tests"] and not values["apps"]:
+            values["on"] = False
+        if values["on"] or (not project and not (values["tests"] or values["apps"])):
+            install(values["host"] if values["on"] else None, home, values)
+
+
+def forget(project, home=None):
+    with choices.change() as values:
+        gone = values["projects"].pop(project, {})
+        if values["on"] and False in (gone.get("tests"), gone.get("apps")):
+            install(values["host"], home, values)

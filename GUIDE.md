@@ -58,10 +58,10 @@ entries and Mac Build Tools's private network settings are rejected.
 ## Network test runner
 
 Use a spare Mac as a [native Xcode test runner](NETWORK-RUNNER.md).
-Turn on **Accept work** on **This Mac**. Use
+Pair a Mac under **Settings → Macs that can use this one**. Use
 `mbt hosts`, `mbt pair mini` and `mbt test --host mini`
-on the sender. **This Mac** supports macOS tests only. iOS tests require a
-disposable Tart VM with a prepared iOS template.
+on the sender. macOS and iOS tests run on the other Mac itself, or in a
+disposable Tart VM with a prepared template.
 
 ## Try it
 

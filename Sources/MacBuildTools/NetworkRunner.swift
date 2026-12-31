@@ -167,8 +167,16 @@ final class RunnerAdvertisement {
     /// What the person turned on, and what the service says is on.
     @Published private(set) var sharing: Set<RelayDestination> = []
     @Published private(set) var confirmed: Set<RelayDestination> = []
-    /// What stays on across restarts, until the person turns it off. Nothing else changes it: not quitting, and no failure.
+    /// Where paired Macs' work runs, kept across restarts. Empty until this Mac first paired with one.
     @Published private(set) var wanted: Set<RelayDestination> = []
+    /// Macs are paired, and the switch an earlier version had was off. Nothing listens until the person says which.
+    @Published private(set) var undecided = false
+    /// Whether any Mac may use this one, which is all that turns listening on.
+    private let paired: @MainActor () -> Bool
+    /// An invitation was asked for and has not come yet.
+    @Published private(set) var inviting = false
+    /// The service was started here for paired Macs, so it ends with the last of them.
+    private var rests = false
     private let defaults: UserDefaults?
     /// Tests put their own service here.
     var begin: ((RelayDestination) -> Void)?
@@ -187,10 +195,18 @@ final class RunnerAdvertisement {
     private var expiry: Task<Void, Never>?
     private var assertion: NSObjectProtocol?
 
-    /// Without defaults nothing is remembered.
-    init(defaults: UserDefaults? = nil) {
+    /// Without defaults nothing is remembered, and no Mac is paired.
+    init(defaults: UserDefaults? = nil, paired: (@MainActor () -> Bool)? = nil) {
         self.defaults = defaults
+        self.paired = paired ?? { defaults != nil && Self.hasClients() }
         wanted = Set((defaults?.stringArray(forKey: "acceptsWork") ?? []).compactMap(RelayDestination.init))
+    }
+
+    private static var clientsFile: URL { RunnerLocations.file.deletingLastPathComponent().appendingPathComponent("Host/clients.json") }
+
+    private static func hasClients() -> Bool {
+        guard let data = try? Data(contentsOf: clientsFile), let list = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return !list.isEmpty
     }
 
     private func remember(_ next: Set<RelayDestination>) {
@@ -198,56 +214,67 @@ final class RunnerAdvertisement {
         defaults?.set(next.map(\.rawValue).sorted(), forKey: "acceptsWork")
     }
 
-    /// Turns on what was on when the app last ran.
+    /// Listens while a paired Mac may use this one. Without any, nothing is on the network.
     func resume() {
+        guard paired() else { return }
+        guard !wanted.isEmpty else { undecided = true; return }
+        open()
+    }
+
+    private func open() {
+        rests = true
         for environment in RelayDestination.allCases where wanted.contains(environment) && !sharing.contains(environment) {
             if let begin { begin(environment) } else { start(environment: environment) }
         }
         if !active { again() }
     }
 
+    /// The person's answer for Macs that paired before, while the switch was off.
+    func decide(keep: Bool) {
+        undecided = false
+        if keep { remember([.mac]); resume() } else { try? FileManager.default.removeItem(at: Self.clientsFile) }
+    }
+
+    /// One Mac can pair with the invitation, within five minutes.
+    func invite() {
+        guard !stopping, !undecided, !inviting, invitation.isEmpty else { return }
+        problem = ""
+        inviting = true
+        if wanted.isEmpty { remember([.mac]) }
+        if active && !address.isEmpty { send("invite"); return }
+        failures = 0
+        open()
+    }
+
+    private func rest() {
+        if rests && active && !stopping && !inviting && invitation.isEmpty && !paired() { stop() }
+    }
+
     /// The network may not be up yet after a restart, and the service can end by itself.
     private func again() {
-        guard !wanted.isEmpty, retry == nil else { return }
+        guard paired() || inviting, !undecided, retry == nil else { return }
         failures += 1
         let wait = min(5 * failures, 60)
         retry = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(wait)) } catch { return }
             self?.retry = nil
-            if let self, !self.active || !self.wanted.isSubset(of: self.sharing) { self.resume() }
+            if let self, !self.active || !self.wanted.isSubset(of: self.sharing) { if self.inviting { self.open() } else { self.resume() } }
         }
     }
 
-    /// One service shares both. Its pairings and address stay the same.
-    func turnOff(_ environment: RelayDestination) {
-        remember(wanted.subtracting([environment]))
-        guard sharing.contains(environment) else { return }
-        if sharing.count == 1 { stop() } else { share(sharing.subtracting([environment])) }
-    }
-
-    /// Turned off by the person, and still off after a restart.
-    func turnOff() {
-        remember([])
-        retry?.cancel()
-        retry = nil
-        problem = ""
-        stop()
+    /// Paired Macs' tests run in a new VM, or on this Mac's own desktop. Their apps always open on the desktop.
+    func testInVM(_ on: Bool) {
+        do {
+            try (on ? RelayDestination.tart : .mac).save()
+            let next = on ? wanted.union([.mac, .tart]) : [.mac]
+            remember(next)
+            if active { problem = ""; share(next) }
+        } catch { problem = error.localizedDescription }
     }
 
     private func share(_ next: Set<RelayDestination>) {
         sharing = next
         send("share", id: next.map(\.rawValue).sorted().joined(separator: ","))
-    }
-
-    /// Turned on by the person. The last one is also where `mbt test` runs here.
-    func accept(_ environment: RelayDestination) {
-        do {
-            try environment.save()
-            remember(wanted.union([environment]))
-            failures = 0
-            start(environment: environment)
-            if !active { again() }
-        } catch { problem = error.localizedDescription }
     }
 
     func start(environment: RelayDestination) {
@@ -320,6 +347,7 @@ final class RunnerAdvertisement {
                 address = "\(host):\(update.port)"
                 failures = 0
                 describe()
+                if inviting { send("invite") }
                 assertion = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled],
                                                                    reason: "Hosting Mac Build Tools tests")
             } catch {
@@ -341,12 +369,15 @@ final class RunnerAdvertisement {
         if update.expired == true { clearInvitation() }
         if let value = update.invitation {
             clearInvitation()
+            inviting = false
             invitation = value
             expiry = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(300)) } catch { return }
                 self?.clearInvitation()
+                self?.rest()
             }
         }
+        rest()
     }
 
     func copyInvitation() {
@@ -388,6 +419,7 @@ final class RunnerAdvertisement {
     func stop() {
         guard active else { return }
         stopping = true
+        inviting = false
         sharing = []
         confirmed = []
         service.stop()
@@ -397,7 +429,7 @@ final class RunnerAdvertisement {
     }
 
     private func ended(_ detail: String) {
-        let failed = !stopping || !problem.isEmpty
+        let failed = !stopping || !problem.isEmpty, asked = inviting
         if !stopping { problem = detail.isEmpty ? "The runner stopped." : String(detail.prefix(350)) }
         stop()
         if let assertion { ProcessInfo.processInfo.endActivity(assertion) }
@@ -407,6 +439,7 @@ final class RunnerAdvertisement {
         address = ""
         active = false
         stopping = false
-        if failed { again() }
+        // An invitation that could not be made is asked for again by the person.
+        if failed { inviting = false; if !asked || paired() { again() } }
     }
 }

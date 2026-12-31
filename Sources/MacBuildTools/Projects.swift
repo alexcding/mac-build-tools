@@ -1,369 +1,292 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
-/// A project this Mac sends to a server, and what was chosen for it last.
-struct RemoteProject: Codable, Identifiable, Equatable, Sendable {
-    enum Action: String, Codable, Sendable { case run, test }
-    /// The project or workspace in the main checkout.
+/// A repository whose tests or apps go to another Mac, with all its worktrees, and its newest run.
+struct SentProject: Identifiable, Equatable {
+    let id: String
+    let name: String
     let path: String
-    /// The same project in the chosen worktree. Nil is the main checkout.
-    var worktree: String?
-    var scheme: String?
-    var server: String?
-    /// Its scheme is in Xcode's own menu too.
-    var inXcode = false
-    var id: String { path }
-    var name: String { URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent }
+    let tests: Bool
+    let apps: Bool
+    let run: TestRun?
+    let live: Bool
+    /// Every run of it that is going, the newest first.
+    var going: [TestRun] = []
+
+    /// By name, so nothing moves while someone reads the list.
+    @MainActor static func list(_ macs: PairedMacs, _ store: RunStore) -> [Self] {
+        macs.work.projects.map { key, item in
+            let runs = store.runs.filter { $0.repository == key && $0.sender == nil }
+            let going = runs.filter { store.live.contains($0.id) }
+            return Self(id: key, name: item.name, path: item.path, tests: item.tests ?? true, apps: item.apps ?? true,
+                        run: going.first(where: \.isApp) ?? going.first ?? runs.first, live: !going.isEmpty, going: going)
+        }.sorted { ($0.name.localizedLowercase, $0.id) < ($1.name.localizedLowercase, $1.id) }
+    }
+
+    /// The app that fills the page, once it is up.
+    var openApp: TestRun? { live ? run.flatMap { $0.isApp && $0.phase == "Open" ? $0 : nil } : nil }
+
+    func line(_ now: Date = Date()) -> String { run.map { $0.line(alive: live, now: now) } ?? "Nothing run yet" }
 }
 
-/// What a project offers now, read from its files and Git's.
-struct ProjectChoices: Equatable, Sendable {
-    struct Place: Equatable, Identifiable, Sendable {
-        let path: String
-        let branch: String
-        var id: String { path }
-    }
-    var places: [Place]
-    var schemes: [String]
-
-    static func read(_ path: String) -> Self? {
-        let project = URL(fileURLWithPath: path)
-        guard FileManager.default.fileExists(atPath: path) else { return nil }
-        let linked = ((try? BuildCache().peers(project)) ?? []).map { Place(path: $0.path, branch: BuildCache.branch(of: $0)) }
-            .sorted { $0.branch.localizedStandardCompare($1.branch) == .orderedAscending }
-        return Self(places: [Place(path: path, branch: BuildCache.branch(of: project))] + linked, schemes: schemes(project))
-    }
-
-    static func schemeFiles(_ project: URL) -> [URL] {
-        let files = FileManager.default
-        func list(_ folder: URL) -> [URL] { (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] }
-        // A workspace's schemes can be kept in the projects beside it.
-        let owners = [project] + (project.pathExtension == "xcworkspace"
-            ? list(project.deletingLastPathComponent()).filter { $0.pathExtension == "xcodeproj" } : [])
-        return owners.flatMap { list($0.appendingPathComponent("xcshareddata/xcschemes")) }.filter { $0.pathExtension == "xcscheme" }
-    }
-
-    private static func schemes(_ project: URL) -> [String] {
-        let name = project.deletingPathExtension().lastPathComponent
-        let found = Set(schemeFiles(project).map { $0.deletingPathExtension().lastPathComponent })
-        // Xcode makes one named after the project when none is shared.
-        return found.isEmpty ? [name] : found.sorted { a, b in
-            (a == name) != (b == name) ? a == name : a.localizedStandardCompare(b) == .orderedAscending
+extension TestRun {
+    func symbol(alive: Bool) -> String {
+        switch outcome(alive: alive) {
+        case .running: isApp ? "macwindow" : "arrow.triangle.2.circlepath"
+        case .passed: isApp ? "macwindow" : "checkmark.circle"
+        case .failed: "exclamationmark.circle"
+        case .stopped: isApp ? "macwindow" : "stop.circle"
         }
     }
 
-    /// The checkout a project is in, and the main one it belongs to.
-    static func root(of project: URL) -> URL? {
-        var root = project.deletingLastPathComponent()
-        while root.path != "/" {
-            if FileManager.default.fileExists(atPath: root.appendingPathComponent(".git").path) { return root }
-            root.deleteLastPathComponent()
+    func color(alive: Bool) -> Color {
+        switch outcome(alive: alive) {
+        case .running: .accentColor
+        case .passed: isApp ? .secondary : .ready
+        case .failed: .red
+        case .stopped: .secondary
         }
-        return nil
-    }
-
-    static func main(of path: String) -> String? {
-        let project = BuildCache.physical(URL(fileURLWithPath: path))
-        guard let root = root(of: project) else { return nil }
-        guard let link = try? String(contentsOf: root.appendingPathComponent(".git"), encoding: .utf8) else { return project.path }
-        // "gitdir: MAIN/.git/worktrees/NAME"
-        guard link.hasPrefix("gitdir: "), let end = link.range(of: "/.git/worktrees/") else { return nil }
-        return String(link[link.index(link.startIndex, offsetBy: 8)..<end.lowerBound]) + project.path.dropFirst(root.path.count)
     }
 }
 
-/// A scheme of the person's own that Xcode's Run uses to open the app on a server. It builds nothing here.
-enum RemoteScheme {
-    static func name(_ scheme: String, _ server: String) -> String { "\(scheme) (\(server))" }
-
-    static func folder(_ project: URL) -> URL { project.appendingPathComponent("xcuserdata/\(NSUserName()).xcuserdatad/xcschemes") }
-
-    /// The app target is named for Analyze alone: Xcode then offers My Mac, and Run builds nothing.
-    static func text(from source: Data, tool: String, root: String, arguments: [String]) throws -> Data {
-        let document = try XMLDocument(data: source)
-        guard let target = try document.nodes(forXPath: "/Scheme/LaunchAction/BuildableProductRunnable/BuildableReference").first else {
-            throw Failure("This scheme doesn’t run an app.")
-        }
-        func element(_ name: String, _ attributes: [String: String] = [:], _ children: [XMLNode] = []) -> XMLElement {
-            let element = XMLElement(name: name)
-            for (key, value) in attributes.sorted(by: { $0.key < $1.key }) {
-                let node = XMLNode(kind: .attribute)
-                node.name = key
-                node.stringValue = value
-                element.addAttribute(node)
-            }
-            children.forEach { element.addChild($0.copy() as! XMLNode) }
-            return element
-        }
-        let entry = element("BuildActionEntry", ["buildForAnalyzing": "YES", "buildForArchiving": "NO", "buildForProfiling": "NO",
-                                                 "buildForRunning": "NO", "buildForTesting": "NO"], [target])
-        let words = arguments.map { word in
-            element("CommandLineArgument", ["argument": "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'", "isEnabled": "YES"])
-        }
-        let scheme = element("Scheme", ["LastUpgradeVersion": "2700", "version": "1.7"], [
-            element("BuildAction", ["buildImplicitDependencies": "YES", "parallelizeBuildables": "YES"], [element("BuildActionEntries", [:], [entry])]),
-            element("LaunchAction", ["allowLocationSimulation": "NO", "buildConfiguration": "Debug", "customWorkingDirectory": root,
-                                     "debugDocumentVersioning": "NO", "ignoresPersistentStateOnLaunch": "NO", "launchStyle": "0",
-                                     "selectedDebuggerIdentifier": "", "selectedLauncherIdentifier": "Xcode.IDEFoundation.Launcher.PosixSpawn",
-                                     "useCustomWorkingDirectory": "YES"], [
-                element("PathRunnable", ["FilePath": tool, "runnableDebuggingMode": "0"]),
-                element("MacroExpansion", [:], [target]), element("CommandLineArguments", [:], words)
-            ])
-        ])
-        let result = XMLDocument(rootElement: scheme)
-        result.version = "1.0"
-        result.characterEncoding = "UTF-8"
-        return result.xmlData(options: .nodePrettyPrint)
+extension PairedMacs {
+    /// What the switch does, in the person's words.
+    var explanation: String {
+        guard let name = used?.id else { return "" }
+        guard on else { return "Off. Claude and Codex run tests and open apps on this Mac, as if this app weren’t here." }
+        let what = work.tests && work.apps ? "runs tests or opens an app" : work.tests ? "runs tests" : "opens an app"
+        return "When Claude or Codex \(what), it happens on \(name). This Mac stays free."
     }
 
-    /// Only a scheme written by install is ours to change or remove.
-    static func ours(_ file: URL) -> Bool {
-        guard let data = try? Data(contentsOf: file), let document = try? XMLDocument(data: data),
-              let program = try? document.nodes(forXPath: "/Scheme/LaunchAction/PathRunnable/@FilePath").first?.stringValue,
-              let words = try? document.nodes(forXPath: "/Scheme/LaunchAction/CommandLineArguments/CommandLineArgument/@argument").compactMap(\.stringValue)
-        else { return false }
-        // A person's own scheme can start it too, with words of their own.
-        return program.hasSuffix("/Contents/MacOS/mbt") && words.count == 8 && words.starts(with: ["'run'", "'--host'"]) && words.last == "'--show'"
-    }
-
-    static func install(_ project: URL, scheme: String, server: String, tool: String) throws {
-        let files = FileManager.default
-        guard let root = ProjectChoices.root(of: project) else { throw Failure("Choose a project in a Git repository.") }
-        guard let source = ProjectChoices.schemeFiles(project).first(where: { $0.deletingPathExtension().lastPathComponent == scheme }) else {
-            throw Failure("Share the \(scheme) scheme in Xcode first, under Manage Schemes.")
-        }
-        let file = folder(project).appendingPathComponent(name(scheme, server) + ".xcscheme")
-        guard ignored(file, in: root) else {
-            throw Failure("Git doesn’t ignore xcuserdata in this repository. Add it to .gitignore first, so the scheme stays yours.")
-        }
-        let relative = String(project.path.dropFirst(root.path.count + 1))
-        let data = try text(from: Data(contentsOf: source), tool: tool, root: root.path,
-                            arguments: ["run", "--host", server, "--project", relative, "--scheme", scheme, "--show"])
-        if (try? Data(contentsOf: file)) == data { return }
-        guard !files.fileExists(atPath: file.path) || ours(file) else { throw Failure("A scheme named \(name(scheme, server)) is there already.") }
-        try files.createDirectory(at: folder(project), withIntermediateDirectories: true)
-        try data.write(to: file, options: .atomic)
-    }
-
-    /// Removes the ones made here, but for the one named.
-    static func remove(_ project: URL, except keep: String? = nil) {
-        let list = (try? FileManager.default.contentsOfDirectory(at: folder(project), includingPropertiesForKeys: nil)) ?? []
-        for file in list where file.pathExtension == "xcscheme" && file.deletingPathExtension().lastPathComponent != keep && ours(file) {
-            try? FileManager.default.removeItem(at: file)
-        }
-    }
-
-    private static func ignored(_ file: URL, in root: URL) -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = ["check-ignore", "-q", file.path]
-        process.currentDirectoryURL = root
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return false }
-        process.waitUntilExit()
-        return process.terminationStatus == 0
+    var kinds: String {
+        guard on else { return "Off" }
+        return work.tests && work.apps ? "Tests and apps" : work.tests ? "Tests" : "Apps"
     }
 }
 
-@MainActor
-final class RemoteProjects: ObservableObject {
-    @Published private(set) var projects: [RemoteProject]
-    @Published private(set) var choices: [String: ProjectChoices] = [:]
-    @Published private(set) var problems: [String: String] = [:]
-    /// Projects whose command is starting, with its process once there is one.
-    @Published private(set) var starting: [String: pid_t] = [:]
-    private let defaults: UserDefaults?
-    private var reading = false
-    private static let key = "remoteProjects"
+/// The Mac that takes the heavy work, on one row with its switch.
+struct UseRow: View {
+    @ObservedObject var macs: PairedMacs
+    let add: () -> Void
+    let hook: () -> Void
 
-    /// Without defaults nothing is read or saved, as in a test.
-    init(defaults: UserDefaults? = .standard, projects: [RemoteProject] = [], choices: [String: ProjectChoices] = [:]) {
-        self.defaults = defaults
-        self.choices = choices
-        self.projects = defaults?.data(forKey: Self.key).flatMap { try? JSONDecoder().decode([RemoteProject].self, from: $0) } ?? projects
-    }
-
-    /// The command inside the app, under the name people type.
-    private static var tool: String { toolURL.deletingLastPathComponent().appendingPathComponent("mbt").path }
-
-    private func save() { if let data = try? JSONEncoder().encode(projects) { defaults?.set(data, forKey: Self.key) } }
-
-    /// The first time, the projects already tested from here are listed.
-    func seed(_ runs: [TestRun]) {
-        guard let defaults, defaults.data(forKey: Self.key) == nil, !runs.isEmpty else { return }
-        for run in runs where run.sender == nil && !run.path.hasPrefix("/private/") && !run.path.hasPrefix("/tmp/") && !run.path.hasPrefix("/var/") {
-            guard let main = ProjectChoices.main(of: run.path), FileManager.default.fileExists(atPath: main),
-                  !projects.contains(where: { $0.path == main }) else { continue }
-            projects.append(RemoteProject(path: main, scheme: run.scheme, server: run.host))
-        }
-        save()
-        refresh()
-    }
-
-    func add() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = ["xcodeproj", "xcworkspace"].compactMap { UTType(filenameExtension: $0) }
-        panel.message = "Choose a project you trust. Its Git worktrees are listed with it."
-        panel.prompt = "Add"
-        guard panel.runModal() == .OK, let url = panel.url, let main = ProjectChoices.main(of: url.path) else { return }
-        if !projects.contains(where: { $0.path == main }) { projects.append(RemoteProject(path: main)); save() }
-        refresh()
-    }
-
-    /// Takes it off the list. The project's own files stay.
-    func remove(_ project: RemoteProject) {
-        projects.removeAll { $0.id == project.id }
-        problems[project.id] = nil
-        save()
-        if project.inXcode { sync(RemoteProject(path: project.path)) }
-    }
-
-    func update(_ project: RemoteProject) {
-        guard let index = projects.firstIndex(where: { $0.id == project.id }), projects[index] != project else { return }
-        let before = projects[index]
-        projects[index] = project
-        save()
-        if before.inXcode || project.inXcode { sync(project) }
-    }
-
-    func scheme(_ project: RemoteProject) -> String {
-        let all = choices[project.path]?.schemes ?? []
-        return project.scheme.flatMap { all.contains($0) || all.isEmpty ? $0 : nil } ?? all.first ?? project.name
-    }
-
-    func place(_ project: RemoteProject) -> String {
-        project.worktree.flatMap { path in choices[project.path]?.places.contains { $0.path == path } == true ? path : nil } ?? project.path
-    }
-
-    func server(_ project: RemoteProject, _ macs: PairedMacs) -> String? {
-        project.server.flatMap { name in macs.macs.contains { $0.id == name } ? name : nil } ?? macs.chosen ?? macs.macs.first?.id
-    }
-
-    /// What runs on a server beside the listed projects' own rows: from a terminal, another branch or Xcode.
-    func others(_ running: [TestRun], on server: String, beside listed: [RemoteProject]) -> [TestRun] {
-        let shown = Set(listed.compactMap { project in running.first { $0.host == server && $0.path == place(project) }?.id })
-        return running.filter { $0.host == server && !shown.contains($0.id) }
-    }
-
-    func refresh() {
-        guard defaults != nil, !reading, !projects.isEmpty else { return }
-        reading = true
-        let paths = projects.map(\.path)
-        Task {
-            let next = await Task.detached(priority: .utility) {
-                Dictionary(uniqueKeysWithValues: paths.compactMap { path in ProjectChoices.read(path).map { (path, $0) } })
-            }.value
-            let changed = projects.filter { $0.inXcode && choices[$0.path] != next[$0.path] }
-            if next != choices { choices = next }
-            reading = false
-            changed.forEach(sync)
-        }
-    }
-
-    /// Keeps the scheme in the main checkout and every worktree, a new one included.
-    private func sync(_ project: RemoteProject) {
-        guard defaults != nil else { return }
-        let places = (ProjectChoices.read(project.path)?.places ?? []).map { URL(fileURLWithPath: $0.path) }
-        let scheme = scheme(project), server = project.server, tool = Self.tool
-        Task {
-            let problem = await Task.detached(priority: .utility) { () -> String? in
-                var problem: String?
-                for place in places {
-                    guard project.inXcode, let server else { RemoteScheme.remove(place); continue }
-                    RemoteScheme.remove(place, except: RemoteScheme.name(scheme, server))
-                    do { try RemoteScheme.install(place, scheme: scheme, server: server, tool: tool) }
-                    // A branch without this scheme is left out. The main checkout says what is wrong.
-                    catch where place.path == project.path { problem = (error as? Failure)?.description ?? error.localizedDescription }
-                    catch {}
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let used = macs.used {
+                HStack(spacing: 9) {
+                    Image(systemName: "macmini").foregroundStyle(.secondary).frame(width: 18)
+                    Menu { choices(used) } label: {
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 4) {
+                                Text("Use \(used.id)").fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
+                            }
+                            Text(macs.kinds).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).accessibilityLabel("Use \(used.id), \(macs.kinds)")
+                        .help("Choose the Mac, and what runs there")
+                    Toggle("Use \(used.id)", isOn: Binding(get: { macs.on }, set: { macs.use($0 ? used.id : nil) }))
+                        .toggleStyle(.switch).labelsHidden().controlSize(.regular).disabled(macs.changing)
                 }
-                return problem
-            }.value
-            problems[project.id] = problem
-        }
-    }
-
-    /// Its last command is still at work. An app it has open can be replaced.
-    func waits(_ project: RemoteProject, _ running: [TestRun]) -> Bool {
-        guard let pid = starting[project.id] else { return false }
-        return !running.contains { $0.isApp && $0.pid == pid }
-    }
-
-    /// Sends the project as it is on disk now. An app this Mac already has open there is replaced.
-    /// shows brings the app's window up here once it is on its way.
-    func start(_ project: RemoteProject, action: RemoteProject.Action, server: String, runner: NetworkRunner, shows: Bool = false) {
-        // Read now. The window's own list stands still while it is closed.
-        let running = TestRun.load().filter(\.alive)
-        guard !waits(project, running) else { return }
-        var project = project
-        project.server = server
-        update(project)
-        problems[project.id] = nil
-        let place = URL(fileURLWithPath: place(project)), scheme = scheme(project)
-        guard let root = ProjectChoices.root(of: place) else { problems[project.id] = "This project is no longer in a Git repository."; return }
-        running.filter { $0.isApp && $0.host == server }.forEach { $0.stop(runner) }
-        let relative = String(place.path.dropFirst(root.path.count + 1))
-        let process = Process(), errors = Pipe()
-        process.executableURL = toolURL
-        process.arguments = [action.rawValue, "--host", server, "--project", relative, "--scheme", scheme] + (shows && action == .run ? ["--show"] : [])
-        process.currentDirectoryURL = root
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = errors
-        do { try process.run() } catch { problems[project.id] = error.localizedDescription; return }
-        starting[project.id] = process.processIdentifier
-        let id = project.id, pid = process.processIdentifier
-        Task {
-            let text = await Task.detached {
-                // Read to the end, so the command never waits on a full pipe.
-                var tail = Data()
-                while case let data = errors.fileHandleForReading.availableData, !data.isEmpty { tail = Data((tail + data).suffix(2000)) }
-                process.waitUntilExit()
-                return String(decoding: tail, as: UTF8.self)
-            }.value
-            guard starting[id] == pid else { return }
-            starting[id] = nil
-            // A stop is the person's. A failed test has its own page.
-            if let line = text.split(separator: "\n").last(where: { $0.hasPrefix("Mac Build Tools runner failed. ") }) {
-                problems[id] = String(line.dropFirst(31))
+                .padding(.horizontal, 10).padding(.vertical, 8).background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.primary.opacity(0.06)))
+                Text(macs.problem.isEmpty ? macs.explanation : macs.problem).font(.system(size: 11.5))
+                    .foregroundStyle(macs.problem.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10).textSelection(.enabled)
             }
         }
+    }
+
+    @ViewBuilder private func choices(_ used: PairedMacs.Mac) -> some View {
+        ForEach(macs.macs) { mac in
+            Toggle(mac.id, isOn: Binding(get: { mac.id == used.id }, set: { _ in if mac.id != used.id || !macs.on { macs.use(mac.id) } }))
+        }
+        Button("Add a Mac…", action: add)
+        Divider()
+        Toggle("Tests", isOn: Binding(get: { macs.on && macs.work.tests }, set: { kind("tests", $0, used) }))
+        Toggle("Apps", isOn: Binding(get: { macs.on && macs.work.apps }, set: { kind("apps", $0, used) }))
+        Divider()
+        Button("Show Hook Changes…", action: hook)
+        Text("On in Claude and Codex while the switch is on.")
+    }
+
+    /// Checking one while the switch is off turns it on for that one alone.
+    private func kind(_ name: String, _ on: Bool, _ used: PairedMacs.Mac) {
+        if macs.on { macs.allow(name, on) } else if on { macs.use(used.id, only: name) }
+    }
+}
+
+/// One project: its open app, its test while it runs, or what came of the last one.
+struct ProjectPage: View {
+    let project: SentProject
+    @ObservedObject var macs: PairedMacs
+    @ObservedObject var store: RunStore
+    let runner: NetworkRunner
+    let fullScreen: () -> Void
+    @State private var chosen: String?
+    @State private var stopping: String?
+    @State private var removing = false
+
+    private var run: TestRun? { project.going.first { $0.id == chosen } ?? project.run }
+    private var name: String { run?.host ?? macs.used?.id ?? "the other Mac" }
+
+    private var detail: String {
+        guard let run else { return "Tests and apps of this project run on \(name)" }
+        if project.live {
+            if run.isApp { return run.phase == "Open" ? "Open on \(name), live" : "Opening on \(name)" }
+            return "Testing on \(name)"
+        }
+        guard let ended = run.ended else { return "Stopped before it ended" }
+        let day = Calendar.current.isDateInToday(ended) ? "at " + ended.formatted(date: .omitted, time: .shortened) : ended.formatted(date: .abbreviated, time: .shortened)
+        if run.isApp { return "\(run.outcome(alive: false) == .failed ? "Ended" : "Closed") on \(name) \(day)" }
+        return "Tested on \(name) \(day), took \(Duration.seconds(ended.timeIntervalSince(run.started)).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated)))"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PageHeader(title: project.name, detail: detail) {
+                if project.going.count > 1 {
+                    Picker("Running", selection: Binding(get: { run?.id }, set: { chosen = $0 })) {
+                        ForEach(project.going) { Text(($0.isApp ? "App, " : "Tests, ") + $0.branch).tag(Optional($0.id)) }
+                    }.labelsHidden().fixedSize().help("What is running of this project")
+                }
+                if let run { buttons(run) }
+                more
+            }
+            Divider()
+            if let problem = macs.problems[project.id] {
+                Text(problem).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 26).padding(.top, 14)
+            }
+            if let run {
+                if run.isApp { AppScreen(run: run, store: store).id(run.id) } else { RunBody(run: run, store: store).id(run.id) }
+            } else {
+                Text("The next test or app from Claude or Codex shows here.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .alert("Remove \(project.name)?", isPresented: $removing) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) { macs.remove(project.id) }
+        } message: {
+            Text("This deletes its results here and its copy and builds on the other Mac. Your repository and its branches stay as they are. It comes back by itself if an agent runs it again.")
+        }
+    }
+
+    @ViewBuilder private func buttons(_ run: TestRun) -> some View {
+        if project.live {
+            Button { stopping = run.id; run.stop(runner) } label: { Label(stopping == run.id ? "Stopping…" : "Stop", systemImage: "stop.fill") }.disabled(stopping == run.id)
+            if run.isApp {
+                Button(action: fullScreen) { Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") }.disabled(run.phase != "Open")
+            }
+        } else {
+            if let result = run.result, FileManager.default.fileExists(atPath: result) {
+                Button { NSWorkspace.shared.open(URL(fileURLWithPath: result)) } label: { Label("Show Log", systemImage: "list.bullet") }
+                    .help("Open the full result in Xcode")
+            }
+            Button { macs.again(run) } label: { Label(run.isApp ? "Open Again" : "Test Again", systemImage: "play.fill") }
+                .disabled(run.again == nil || macs.starting.contains(project.id))
+                .help(run.again == nil ? "Its folder is no longer there" : "Uses the files as they are now")
+        }
+    }
+
+    private var more: some View {
+        Menu {
+            Toggle("Run tests on \(macs.used?.id ?? name)", isOn: Binding(get: { project.tests }, set: { macs.allow("tests", $0, project: project.id) }))
+            Toggle("Open apps on \(macs.used?.id ?? name)", isOn: Binding(get: { project.apps }, set: { macs.allow("apps", $0, project: project.id) }))
+            Divider()
+            Button("Remove Project…") { removing = true }.disabled(project.live)
+        } label: { Image(systemName: "ellipsis") }
+            .menuStyle(.button).menuIndicator(.hidden).fixedSize().disabled(macs.changing).accessibilityLabel("More for \(project.name)")
+    }
+}
+
+/// The window before any project is in it.
+struct HomePage: View {
+    @ObservedObject var macs: PairedMacs
+    @ObservedObject var runner: NetworkRunner
+    let add: () -> Void
+    let settings: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let name = macs.used?.id {
+                PageHeader(title: macs.on ? "\(name) is ready" : "\(name) is paired", detail: macs.on ? "Paired with this Mac" : "Turn on Use \(name) to begin") {}
+                Divider()
+                story(title: "Your agents work here. The heavy part runs on \(name).",
+                      text: "Tests and open apps use a lot of memory and take over your screen. Mac Build Tools sends them to \(name) and shows you the result here.",
+                      steps: [("Work as usual", "Ask Claude or Codex to run tests or open your app."),
+                              ("\(name) does it", "Your project is copied there, built, then tested or opened."),
+                              ("See it here", "Use the open app from this window, or read which tests failed.")],
+                      foot: "Pressing Run in Xcode still runs on this Mac.") {}
+            } else if !runner.clients.isEmpty {
+                PageHeader(title: "Accepting work", detail: "From " + runner.clients.map(\.name).formatted()) {}
+                Divider()
+                story(title: "This Mac does the heavy part.", text: "Tests and apps sent from your other Macs are built and run here. What is going on shows in the list on the left.",
+                      steps: [], foot: "Choose who can use this Mac in Settings.") { Button("Open Settings", action: settings).controlSize(.large) }
+            } else {
+                PageHeader(title: "Welcome", detail: "Two Macs, one for you and one for the heavy work") {}
+                Divider()
+                story(title: "Let another Mac run the tests and apps.",
+                      text: "Claude and Codex keep working on this Mac. The tests they run and the apps they open use the other one, and you see them here.",
+                      steps: [("On the other Mac", "Open Mac Build Tools, choose Settings, then Invite a Mac."), ("On this Mac", "Choose Add a Mac and paste the invitation.")],
+                      foot: "Is this the Mac that should do the work? Invite the other one from Settings.") {
+                    HStack(spacing: 10) {
+                        Button("Add a Mac…", action: add).buttonStyle(.borderedProminent)
+                        Button("Open Settings", action: settings)
+                    }.controlSize(.large)
+                }
+            }
+        }
+    }
+
+    private func story(title: String, text: String, steps: [(String, String)], foot: String, @ViewBuilder actions: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title).font(.system(size: 24, weight: .bold)).fixedSize(horizontal: false, vertical: true)
+            Text(text).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true).padding(.top, 12)
+            VStack(alignment: .leading, spacing: 16) {
+                ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                    HStack(alignment: .top, spacing: 13) {
+                        Text("\(index + 1)").font(.system(size: 12, weight: .semibold)).frame(width: 24, height: 24).background(.primary.opacity(0.07), in: .circle)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(step.0).fontWeight(.semibold)
+                            Text(step.1).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }.accessibilityElement(children: .combine)
+                }
+            }.padding(.top, steps.isEmpty ? 0 : 26)
+            actions().padding(.top, 24)
+            Text(foot).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 20)
+        }.frame(maxWidth: 480, alignment: .leading).padding(28).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
 /// An app open on another Mac, as large as the page allows. Only its own windows are in the picture.
-struct AppPage: View {
+struct AppScreen: View {
     let run: TestRun
     @ObservedObject var store: RunStore
-    let runner: NetworkRunner
-    let back: () -> Void
-    @State private var stopping = false
+    /// In full screen there is only the app.
+    var alone = false
     @State private var picture: NSImage?
     @State private var pipe: AppInputPipe?
 
     private var alive: Bool { store.live.contains(run.id) }
-    private var steps: [String] { ["Copying", "Building", "Open"] }
 
     var body: some View {
         VStack(spacing: 0) {
-            PageHeader(title: run.scheme, detail: run.origin, back: back) {
-                if alive { Button(stopping ? "Stopping…" : "Stop") { stopping = true; run.stop(runner) }.disabled(stopping) }
-            }
-            Divider()
             if alive, let picture {
                 Image(nsImage: picture).resizable().interpolation(.high).scaledToFit().accessibilityLabel("\(run.scheme), open on \(run.place)")
                     .overlay { if let pipe { AppInputView { pipe.send($0) } } }
-                    .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipShape(.rect(cornerRadius: alone ? 0 : 8)).shadow(color: .black.opacity(alone ? 0 : 0.18), radius: 10, y: 4)
+                    .padding(alone ? 0 : 22).frame(maxWidth: .infinity, maxHeight: .infinity)
                 // Only the Mac that sent it has a way in.
-                if pipe == nil, run.sender == nil {
-                    Text("You can only watch. To click and type here, choose Allow Accessibility in Mac Build Tools on \(run.place), then run it again.")
+                if !alone, run.sender == nil {
+                    Text(pipe != nil ? "Click and type in the app as usual." : "You can only watch. To click and type here, choose Allow Accessibility in Mac Build Tools’ Settings on \(run.place), then run it again.")
                         .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.bottom, 16)
                 }
             } else {
                 VStack(spacing: 12) {
                     if alive { ProgressView() }
-                    Text(alive && run.phase == "Open" ? "Waiting for the app’s window…" : run.summary(alive: alive)).font(.title2.bold())
+                    Text(alive && run.phase == "Open" ? "Waiting for the app’s window…" : run.line(alive: alive)).font(.title2.bold())
                     if alive, let now = run.activity { Text(now).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
                     if alive { Text(run.started, style: .timer).monospacedDigit().foregroundStyle(.secondary) }
                     if let problem = run.problem, !problem.isEmpty {

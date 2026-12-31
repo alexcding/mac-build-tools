@@ -226,7 +226,7 @@ class Kept:
             os.rename(folder, gone)
         return gone
 
-    def clear(self, client=None):
+    def clear(self, client=None, key=None):
         with self.lock:
-            gone = self.aside(self.folder / client if client else self.folder)
+            gone = self.aside(self.folder / client / key if key else self.folder / client if client else self.folder)
         delete(gone)

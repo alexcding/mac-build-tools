@@ -142,7 +142,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private func updateCount() {
         let count = monitor.jobs.count + runner.clients.filter { $0.state != "Ready" }.count
         item.button?.title = count == 0 ? "" : " \(count)"
-        let title = runner.active ? "Mac Build Tools · Test sharing on" : "Mac Build Tools"
+        let title = runner.active ? "Mac Build Tools · Accepting work" : "Mac Build Tools"
         item.button?.toolTip = count == 0 ? title : "\(title) · \(count) running"
     }
 
@@ -152,8 +152,8 @@ final class MenuBar: NSObject, NSMenuDelegate {
         if let sent {
             // What is read here shows the next time the menu opens.
             sent.macs.refresh()
-            sent.cache.refresh()
-            macs(sent)
+            sent.store.refresh()
+            work(sent)
         }
         if !monitor.jobs.isEmpty {
             section("Running here")
@@ -175,7 +175,8 @@ final class MenuBar: NSObject, NSMenuDelegate {
             menu.addItem(ActionItem(desktop.isFullScreen ? "Exit Full Screen" : "Enter Full Screen") { [desktop] in desktop.toggleFullScreen() })
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
-        menu.addItem(ActionItem(desktop.background ? "Show Preview" : "Open Mac Build Tools", open))
+        menu.addItem(ActionItem(desktop.background ? "Show Preview" : "Open Window", open))
+        if sent != nil { menu.addItem(ActionItem("Settings…", key: ",") { [show] in show(.settings) }) }
         menu.addItem(ActionItem("Quit", key: "q") { NSApp.terminate(nil) })
     }
 
@@ -201,37 +202,74 @@ final class MenuBar: NSObject, NSMenuDelegate {
         menu.addItem(item)
     }
 
-    /// This Mac, then each other one with what runs on it. A Mac opens its page.
-    private func macs(_ sent: Sources) {
-        let servers = sent.macs.macs, running = running(), busy = runner.clients.filter { $0.state != "Ready" }.count
-        mac("This Mac", symbol: "laptopcomputer", page: .here(.projects),
-            detail: !runner.active ? "" : busy > 0 ? "Working for \(busy) Mac\(busy == 1 ? "" : "s")" : "Accepting work")
-        if runner.active || !runner.wanted.isEmpty { menu.addItem(ActionItem(runner.stopping ? "Stopping…" : "Stop Accepting Work", enabled: !runner.stopping) { [runner] in runner.turnOff() }) }
-        let cache = ActionItem("Build Cache") { [show] in show(.here(.cache)) }
-        if sent.cache.usage.bytes > 0 { cache.badge = NSMenuItemBadge(string: short(sent.cache.usage.bytes)) }
-        menu.addItem(cache)
-        for server in servers {
-            menu.addItem(.separator())
-            mac(server.id, symbol: "macmini", page: .mac(server.id, .projects), detail: sent.macs.status(server, running: running))
-            for run in running where run.host == server.id { custom(run.scheme, row(run)) }
+    /// The switch and what it does, then each project with what to do about it.
+    private func work(_ sent: Sources) {
+        let macs = sent.macs
+        guard let used = macs.used else {
+            if runner.active {
+                let running = running().filter { $0.sender != nil }
+                menu.addItem(ActionItem(running.isEmpty ? "Accepting Work" : "Working for " + Set(running.compactMap { $0.sender?.name }).sorted().formatted(), symbol: "macmini") { [show] in show(.home) })
+                received(running)
+            } else {
+                menu.addItem(ActionItem("Add a Mac…", symbol: "plus") { [show] in show(.home) })
+            }
+            return
         }
-        if servers.isEmpty {
-            menu.addItem(.separator())
-            menu.addItem(ActionItem("Add a Mac to Run Projects…") { [show] in show(.here(.projects)) })
+        custom("Use \(used.id)", UseItem(name: used.id, detail: macs.kinds, on: macs.on, enabled: !macs.changing, choose: { [weak self] in self?.choose(sent) }) { macs.use($0 ? used.id : nil) })
+        custom(macs.explanation, NoteItem(macs.problem.isEmpty ? macs.explanation : macs.problem, problem: !macs.problem.isEmpty))
+        let projects = SentProject.list(macs, sent.store)
+        if !projects.isEmpty { menu.addItem(.separator()) }
+        for project in projects {
+            let row = row(project.name, project.line(), project.run, live: project.live, page: .project(project.id))
+            row.add("ellipsis", "More") { [weak self] in self?.more(project, macs) }
+            custom(project.name, row)
         }
+        let running = running().filter { $0.sender != nil }
+        if !running.isEmpty { menu.addItem(.separator()) }
+        received(running)
     }
 
-    private func mac(_ name: String, symbol: String, page: Dashboard.Page, detail: String) {
-        let item = ActionItem(name, symbol: symbol) { [show] in show(page) }
-        if !detail.isEmpty { item.badge = NSMenuItemBadge(string: detail) }
-        menu.addItem(item)
+    private func received(_ runs: [TestRun]) {
+        for run in runs { custom(run.scheme, row(run.scheme, "\(run.origin), \(run.summary(alive: true).lowercased())", run, live: true, page: .run(run.id))) }
     }
 
-    private func row(_ run: TestRun) -> ProjectRow {
-        let row = ProjectRow(name: run.scheme, detail: "\(run.branch) · \(run.summary(alive: true))")
-        row.add("macwindow", run.isApp ? "Show Window" : "Show Test") { [show] in show(.run(run.id)) }
-        row.add("stop.fill", "Stop") { [runner] in run.stop(runner) }
+    private func row(_ name: String, _ line: String, _ run: TestRun?, live: Bool, page: Dashboard.Page) -> ProjectRow {
+        let row = ProjectRow(name: name, detail: line, symbol: run?.symbol(alive: live) ?? "folder", color: run.map { NSColor($0.color(alive: live)) } ?? .secondaryLabelColor) { [show] in show(page) }
+        if live { row.add("Show", prominent: run?.isApp == true) { [show] in show(page) } }
+        else if run?.outcome(alive: false) == .failed { row.add("See Why", prominent: false) { [show] in show(page) } }
         return row
+    }
+
+    /// A second menu, as one inside a view of the first cannot open.
+    private func pop(_ items: [NSMenuItem]) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        items.forEach(menu.addItem)
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    private func choose(_ sent: Sources) { pop(choices(sent.macs)) }
+
+    func choices(_ macs: PairedMacs) -> [NSMenuItem] {
+        guard let used = macs.used else { return [] }
+        func kind(_ title: String, _ key: String, _ on: Bool) -> ActionItem {
+            ActionItem(title, on: macs.on && on) { if macs.on { macs.allow(key, !on) } else { macs.use(used.id, only: key) } }
+        }
+        return macs.macs.map { mac in ActionItem(mac.id, on: mac.id == used.id) { if mac.id != used.id || !macs.on { macs.use(mac.id) } } }
+            + [.separator(), kind("Tests", "tests", macs.work.tests), kind("Apps", "apps", macs.work.apps)]
+    }
+
+    private func more(_ project: SentProject, _ macs: PairedMacs) { pop(options(project, macs)) }
+
+    func options(_ project: SentProject, _ macs: PairedMacs) -> [NSMenuItem] {
+        let name = macs.used?.id ?? "the other Mac"
+        var items: [NSMenuItem] = []
+        for run in project.going { items.append(ActionItem(project.going.count > 1 ? "Stop \(run.isApp ? "App" : "Tests"), \(run.branch)" : "Stop") { [runner] in run.stop(runner) }) }
+        if !project.live, let run = project.run, run.again != nil { items.append(ActionItem(run.isApp ? "Open Again" : "Test Again") { macs.again(run) }) }
+        if !items.isEmpty { items.append(.separator()) }
+        items.append(ActionItem("Run tests on \(name)", on: project.tests) { macs.allow("tests", !project.tests, project: project.id) })
+        items.append(ActionItem("Open apps on \(name)", on: project.apps) { macs.allow("apps", !project.apps, project: project.id) })
+        return items
     }
 }
 
@@ -244,42 +282,130 @@ final class MenuBar: NSObject, NSMenuDelegate {
     return label
 }
 
-/// A run in the menu, on one line with what can be done to it.
+/// Lets the menu close before something else opens.
+@MainActor private func after(_ view: NSView?, _ run: @escaping () -> Void) {
+    view?.enclosingMenuItem?.menu?.cancelTracking()
+    DispatchQueue.main.async { run() }
+}
+
+private let menuWidth = 340.0
+
+@MainActor private func sized(_ view: NSView, _ height: CGFloat, _ parts: [NSView]) {
+    view.frame = NSRect(x: 0, y: 0, width: menuWidth, height: height)
+    view.autoresizingMask = .width
+    for part in parts { part.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(part) }
+    // The menu makes a view as narrow as what is in it.
+    NSLayoutConstraint.activate([view.widthAnchor.constraint(greaterThanOrEqualToConstant: menuWidth), view.heightAnchor.constraint(equalToConstant: height)])
+}
+
+@MainActor private func symbol(_ name: String, _ color: NSColor) -> NSImageView {
+    let view = NSImageView(image: NSImage(systemSymbolName: name, accessibilityDescription: nil) ?? NSImage())
+    view.contentTintColor = color
+    view.symbolConfiguration = .init(pointSize: 14, weight: .regular)
+    return view
+}
+
+/// The Mac that is used, and its switch.
+final class UseItem: NSView {
+    let toggle = NSSwitch()
+    private let choose: () -> Void
+    private let turn: (Bool) -> Void
+
+    init(name: String, detail: String, on: Bool, enabled: Bool, choose: @escaping () -> Void, turn: @escaping (Bool) -> Void) {
+        self.choose = choose
+        self.turn = turn
+        super.init(frame: .zero)
+        let icon = symbol("macmini", .secondaryLabelColor), title = label("Use \(name)", .systemFont(ofSize: 13, weight: .semibold), .labelColor)
+        let arrow = symbol("chevron.down", .secondaryLabelColor), text = label(detail, .systemFont(ofSize: 11), .secondaryLabelColor)
+        arrow.symbolConfiguration = .init(pointSize: 8, weight: .semibold)
+        toggle.state = on ? .on : .off
+        toggle.isEnabled = enabled
+        toggle.target = self
+        toggle.action = #selector(flip)
+        toggle.setAccessibilityLabel("Use \(name)")
+        sized(self, 46, [icon, title, arrow, text, toggle])
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15), icon.centerYAnchor.constraint(equalTo: centerYAnchor), icon.widthAnchor.constraint(equalToConstant: 20),
+            title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 9), title.topAnchor.constraint(equalTo: topAnchor, constant: 7),
+            arrow.leadingAnchor.constraint(equalTo: title.trailingAnchor, constant: 4), arrow.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+            arrow.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -10),
+            text.leadingAnchor.constraint(equalTo: title.leadingAnchor), text.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 1),
+            toggle.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14), toggle.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+        toolTip = "Choose the Mac, and what runs there"
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func flip() { turn(toggle.state == .on) }
+    override func mouseUp(with event: NSEvent) { after(self, choose) }
+}
+
+/// A few quiet lines under the switch.
+final class NoteItem: NSView {
+    init(_ text: String, problem: Bool) {
+        super.init(frame: .zero)
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = .systemFont(ofSize: 11.5)
+        label.textColor = problem ? .systemRed : .secondaryLabelColor
+        label.isSelectable = false
+        label.preferredMaxLayoutWidth = menuWidth - 30
+        sized(self, ceil(label.sizeThatFits(NSSize(width: menuWidth - 30, height: 200)).height) + 10, [label])
+        NSLayoutConstraint.activate([label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15), label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -15),
+                                     label.topAnchor.constraint(equalTo: topAnchor, constant: 2)])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+/// A project in the menu: what it is doing, and the one thing to do about it.
 final class ProjectRow: NSView {
     private let buttons = NSStackView()
+    private let open: () -> Void
     var titles: [String] { buttons.arrangedSubviews.compactMap(\.toolTip) }
 
-    init(name: String, detail: String) {
-        super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 34))
-        autoresizingMask = .width
-        let title = label(name, .systemFont(ofSize: 13, weight: .medium), .labelColor), text = label(detail, .systemFont(ofSize: 12), .secondaryLabelColor)
+    init(name: String, detail: String, symbol image: String, color: NSColor, open: @escaping () -> Void) {
+        self.open = open
+        super.init(frame: .zero)
+        let icon = symbol(image, color), title = label(name, .systemFont(ofSize: 13, weight: .medium), .labelColor), text = label(detail, .systemFont(ofSize: 11), .secondaryLabelColor)
         text.toolTip = detail
-        // The branch gives way before the name.
-        title.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        title.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        text.setContentHuggingPriority(.defaultLow, for: .horizontal)
         buttons.spacing = 6
         buttons.setHuggingPriority(.required, for: .horizontal)
-        for view in [title, text, buttons] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
+        sized(self, 44, [icon, title, text, buttons])
         NSLayoutConstraint.activate([
-            // The menu makes a view as narrow as what is in it.
-            widthAnchor.constraint(greaterThanOrEqualToConstant: 320), heightAnchor.constraint(equalToConstant: 34),
-            title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15), title.centerYAnchor.constraint(equalTo: centerYAnchor),
-            text.leadingAnchor.constraint(equalTo: title.trailingAnchor, constant: 8), text.centerYAnchor.constraint(equalTo: centerYAnchor),
-            buttons.leadingAnchor.constraint(equalTo: text.trailingAnchor, constant: 12),
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15), icon.centerYAnchor.constraint(equalTo: centerYAnchor), icon.widthAnchor.constraint(equalToConstant: 20),
+            title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 9), title.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: buttons.leadingAnchor, constant: -10),
+            text.leadingAnchor.constraint(equalTo: title.leadingAnchor), text.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 1),
+            text.trailingAnchor.constraint(lessThanOrEqualTo: buttons.leadingAnchor, constant: -10),
             buttons.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12), buttons.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    override func mouseUp(with event: NSEvent) { after(self, open) }
+
     func add(_ symbol: String, _ title: String, _ run: @escaping () -> Void) {
-        let button = RowButton(symbol, title) { [weak self] in
-            // The menu closes first, so what the button opens is not under it.
-            self?.enclosingMenuItem?.menu?.cancelTracking()
-            DispatchQueue.main.async { run() }
-        }
-        buttons.addArrangedSubview(button)
+        buttons.addArrangedSubview(RowButton(symbol, title) { [weak self] in after(self, run) })
     }
+
+    func add(_ title: String, prominent: Bool, _ run: @escaping () -> Void) {
+        buttons.addArrangedSubview(WordButton(title, prominent) { [weak self] in after(self, run) })
+    }
+}
+
+private final class WordButton: NSButton {
+    private let run: () -> Void
+    init(_ title: String, _ prominent: Bool, _ run: @escaping () -> Void) {
+        self.run = run
+        super.init(frame: .zero)
+        self.title = title
+        bezelStyle = .push
+        toolTip = title
+        if prominent { bezelColor = .controlAccentColor }
+        target = self
+        action = #selector(press)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    @objc private func press() { run() }
 }
 
 /// A small square button with a symbol.

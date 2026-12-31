@@ -79,15 +79,16 @@ class OpenTests(unittest.TestCase):
         self.assertTrue(output.endswith(b"end\n") and len(output) <= 1 << 20)
 
     def test_forgetting_the_chosen_server_brings_tests_back_here(self):
-        with patch.object(wire, "BASE", self.root), contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(wire, "BASE", self.root), patch.object(Path, "home", return_value=self.root), \
+                contextlib.redirect_stdout(io.StringIO()):
             (self.root / "Runners").mkdir()
             for name in ("mini", "studio"):
                 (self.root / "Runners" / f"{name}.json").write_text("{}")
-            (self.root / "default-server").write_text("mini\n")
+            (self.root / "agents-host").write_text("mini\n")
             network.main(["forget", "studio"])
-            self.assertEqual(network.selected_server(self.root), "mini")
+            self.assertEqual(network.selected_server(), "mini")
             network.main(["forget", "mini"])
-            self.assertIsNone(network.selected_server(self.root))
+            self.assertIsNone(network.selected_server())
 
 
 class HostTests(unittest.TestCase):

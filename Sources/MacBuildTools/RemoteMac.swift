@@ -114,6 +114,19 @@ final class RemoteMac: ObservableObject {
         await run([])
     }
 
+    /// Only while its page is on show.
+    func follow() async {
+        while !Task.isCancelled {
+            await refresh()
+            try? await Task.sleep(for: .seconds(10))
+        }
+    }
+
+    var trouble: String? {
+        guard asked, report == nil || !problem.isEmpty else { return nil }
+        return problem.isEmpty ? "Can’t reach \(name ?? "it"). Check that Mac Build Tools is open there." : problem
+    }
+
     func change(_ key: String, _ value: String) { act([key + "=" + value]) }
     func clear() { act(["--clear"]) }
 
@@ -216,76 +229,29 @@ struct RunnerOptionRows: View {
     }
 }
 
-/// A paired Mac: this Mac's projects on it, what it keeps, and its VMs.
-struct MacPage: View {
+/// What a paired Mac keeps, or its VMs. The same pages as this Mac's own.
+struct RemotePanel: View {
+    enum Part { case cache, tart }
     @StateObject private var mac: RemoteMac
     @State private var clearing = false
-    @State private var choosing = false
     private let name: String
-    private let tab: MacTab
-    private let choose: (MacTab) -> Void
-    @ObservedObject private var macs: PairedMacs
-    @ObservedObject private var store: RunStore
-    private let runner: NetworkRunner
-    private let projects: RemoteProjects
-    private let open: (TestRun) -> Void
+    private let part: Part
 
-    init(name: String, tab: MacTab, choose: @escaping (MacTab) -> Void, macs: PairedMacs, store: RunStore, runner: NetworkRunner, projects: RemoteProjects,
-         open: @escaping (TestRun) -> Void, report: HostReport? = nil) {
+    init(name: String, part: Part, report: HostReport? = nil) {
         self.name = name
-        self.tab = tab
-        self.choose = choose
-        self.store = store
-        self.runner = runner
-        self.projects = projects
-        self.open = open
-        self.macs = macs
+        self.part = part
         _mac = StateObject(wrappedValue: RemoteMac(name: name, report: report))
     }
 
-    private var detail: String {
-        guard let report = mac.report else { return mac.asked ? "Not connected" : "Connecting…" }
-        if mac.lost { return "Not connected" }
-        if let build = report.machine.build, !build.isEmpty, report.active.isEmpty { return "Busy with \(build)" }
-        guard !report.active.isEmpty else { return "Ready. Your projects run here." }
-        if report.active.count > 3 { return "\(report.active.count) runs, \(report.active.filter { $0.state == "Queued" }.count) waiting" }
-        return report.active.map { $0.state + ($0.yours ? " your project" : " another Mac’s project") }.joined(separator: ", ")
-    }
-
     var body: some View {
-        VStack(spacing: 0) {
-            PageHeader(title: name, detail: detail) {
-                if mac.working && mac.report == nil { ProgressView().controlSize(.small) }
-                Button("Options") { choosing = true }.disabled(mac.report == nil)
-                    .popover(isPresented: $choosing) {
-                        if let report = mac.report {
-                            ScrollView { VStack(alignment: .leading, spacing: 0) { options(report) }.padding(18) }.frame(width: 340, height: 460)
-                        }
-                    }
-            }
-            Divider()
-            MacTabs(selected: tab, choose: choose)
-            PageScroll {
-                VStack(alignment: .leading, spacing: 20) {
-                    if mac.asked && (mac.report == nil || !mac.problem.isEmpty) {
-                        Text(mac.problem.isEmpty ? "Can’t reach \(name). Turn on Accept work there, under This Mac." : mac.problem)
-                            .foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    }
-                    switch tab {
-                    case .projects: work
-                    case .cache: if let report = mac.report { kept(report) }
-                    case .tart: if let report = mac.report { machines(report) }
-                    }
-                }
+        PageScroll {
+            VStack(alignment: .leading, spacing: 20) {
+                if mac.report == nil && !mac.asked { ProgressView("Connecting to \(name)…").controlSize(.small) }
+                if let trouble = mac.trouble { Text(trouble).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                if let report = mac.report { if part == .cache { kept(report) } else { machines(report) } }
             }
         }
-        .task {
-            // Only while this page is on show.
-            while !Task.isCancelled {
-                await mac.refresh()
-                try? await Task.sleep(for: .seconds(10))
-            }
-        }
+        .task { await mac.follow() }
         .alert("Clean up \(name)?", isPresented: $clearing) {
             Button("Cancel", role: .cancel) {}
             Button("Clean Up", role: .destructive) { mac.clear() }
@@ -294,40 +260,8 @@ struct MacPage: View {
         }
     }
 
-    private func used(_ title: String, free: Int64?, of total: Int64?) -> Meter {
-        let all = total ?? 0, used = max(all - (free ?? 0), 0)
-        return Meter(title: title, value: "\(used >> 30) of \(all >> 30) GB", part: Double(used) / Double(max(all, 1)))
-    }
-
-    private func row(_ title: String, _ value: String) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text(title).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 12)
-                Text(value).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-            }.padding(.vertical, 9).accessibilityElement(children: .combine)
-            Divider()
-        }
-    }
-
-    // MARK: Projects
-
-    @ViewBuilder private var work: some View {
-        if let machine = mac.report?.machine {
-            HStack(spacing: 12) {
-                used("Memory", free: machine.memoryFree, of: machine.memory)
-                used("Disk", free: machine.diskFree, of: machine.disk)
-            }
-        }
-        ProjectLanes(server: name, projects: projects, store: store, runner: runner, open: open)
-        let mine = store.finished.filter { $0.host == name }
-        if !mine.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                SectionTitle("Recent runs")
-                VStack(spacing: 0) { ForEach(mine.prefix(8)) { run in RunRow(run: run) { open(run) } } }
-            }
-        }
-    }
+    private func row(_ title: String, _ value: String) -> some View { FactRow(title: title, value: value) }
+    private func rights(_ report: HostReport) -> some View { RightsNote(name: name, report: report) }
 
     // MARK: Build Cache
 
@@ -343,13 +277,6 @@ struct MacPage: View {
         }
     }
 
-    @ViewBuilder private func rights(_ report: HostReport) -> some View {
-        if !report.manages {
-            Text("You’re a \(RunnerRole(rawValue: report.role)?.name ?? report.role) on \(name). To change this, ask for the Admin role. It’s set there, in Mac Build Tools’ Settings.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.vertical, 12)
-        }
-    }
-
     // MARK: Tart VM
 
     @ViewBuilder private func machines(_ report: HostReport) -> some View {
@@ -362,12 +289,76 @@ struct MacPage: View {
             rights(report)
         }
     }
+}
 
-    // MARK: Options
+struct FactRow: View {
+    let title: String
+    let value: String
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(title).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 12)
+                Text(value).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }.padding(.vertical, 9).accessibilityElement(children: .combine)
+            Divider()
+        }
+    }
+}
+
+struct RightsNote: View {
+    let name: String
+    let report: HostReport
+    var body: some View {
+        if !report.manages {
+            Text("You’re a \(RunnerRole(rawValue: report.role)?.name ?? report.role) on \(name). To change this, ask for the Admin role. It’s set there, in Mac Build Tools’ Settings.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.vertical, 12)
+        }
+    }
+}
+
+/// How a paired Mac runs what is sent to it, from Settings.
+struct RemoteOptions: View {
+    @StateObject private var mac: RemoteMac
+    @Environment(\.dismiss) private var dismiss
+    private let name: String
+
+    init(name: String, report: HostReport? = nil) {
+        self.name = name
+        _mac = StateObject(wrappedValue: RemoteMac(name: name, report: report))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(name).font(.title3.weight(.semibold)).padding([.horizontal, .top], 20).padding(.bottom, 12)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if mac.report == nil && !mac.asked { ProgressView("Connecting…").controlSize(.small) }
+                    if let trouble = mac.trouble { Text(trouble).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.bottom, 12) }
+                    if let report = mac.report {
+                        HStack(spacing: 12) {
+                            used("Memory", free: report.machine.memoryFree, of: report.machine.memory)
+                            used("Disk", free: report.machine.diskFree, of: report.machine.disk)
+                        }.padding(.bottom, 8)
+                        options(report)
+                    }
+                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Divider()
+            HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }.padding(14)
+        }.frame(width: 460, height: 560).task { await mac.follow() }
+    }
+
+    private func row(_ title: String, _ value: String) -> some View { FactRow(title: title, value: value) }
+    private func rights(_ report: HostReport) -> some View { RightsNote(name: name, report: report) }
+
+    private func used(_ title: String, free: Int64?, of total: Int64?) -> Meter {
+        let all = total ?? 0, used = max(all - (free ?? 0), 0)
+        return Meter(title: title, value: "\(used >> 30) of \(all >> 30) GB", part: Double(used) / Double(max(all, 1)))
+    }
 
     @ViewBuilder private func options(_ report: HostReport) -> some View {
-        OptionToggle(title: "Run my tests here", detail: "On, mbt test runs on \(name). Off, it runs on this Mac.",
-                     value: Binding(get: { macs.chosen == name }, set: { macs.choose($0 ? name : nil) }))
         RunnerOptionRows(options: mac.options ?? report.options, enabled: report.manages && !mac.changing, kept: false, change: mac.change)
         if let display = report.app["display"] {
             HStack {

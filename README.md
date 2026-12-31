@@ -1,6 +1,6 @@
 # Mac Build Tools
 
-The sidebar lists your Macs. Each has the same tabs: **Projects** to run and test, **Build Cache** to reuse Swift packages across Git worktrees, and **Tart VM** for disposable tests. The bundled CLI is `mbt`.
+Claude and Codex work on your Mac while another one runs their tests and opens their apps. **Build Cache** reuses Swift packages across Git worktrees, and **Tart VM** is for disposable tests. The bundled CLI is `mbt`.
 
 Run Xcode tests on a spare Mac while you keep working. The spare Mac handles
 the build, Simulator windows and UI automation. Your terminal gets the test
@@ -67,50 +67,50 @@ Use `mbt cache prepare PATH` to prepare a single registered worktree, or add
 Removing a project stops checks without deleting Xcode files. Disposable test
 jobs keep their existing isolated storage.
 
+### Another Mac for the heavy work
+
+Claude Code and Codex keep working on your Mac. The full tests they run and the Mac apps they open use another one, and you see them here.
+
+1. On the other Mac, open Mac Build Tools and choose **Settings → Invite a Mac**. Copy the invitation.
+2. On your Mac, choose **Add a Mac** and paste it.
+3. Turn on **Use mini**, at the top of the window or in the menu bar menu.
+
+While the switch is on, an agent about to run a full Xcode test suite, UI tests or a Mac app it built is told to use the other Mac instead. Builds,
+`swift test` and a few named unit tests stay on this Mac, and so does everything you start yourself, such as Run in Xcode. A test behind `make` or a
+script is found too, if its commands can be read there. iPhone apps can be tested there but not opened yet. While it is off, agents work as if this app
+weren't installed.
+
+The arrow beside the name chooses the Mac, and whether **Tests**, **Apps** or both go there. **Show Hook Changes**, or `mbt agents --show`, shows
+every line the switch adds: one hook in `~/.claude/settings.json` and `~/.codex/hooks.json`, and a short skill named `mac-build-tools` for each. Turning
+it off removes only those. Restart sessions that are already open. Codex asks you to trust the hook first. To let an agent run something here once,
+tell it to put `MBT_LOCAL=1` before the command.
+
 ### Projects
 
-Select a paired Mac. **Projects** lists the Xcode projects you can run there. Choose a Git worktree and a scheme under
-the project's name, then **Run** or **Test**. Run builds the Mac app there, opens it and shows its window here until you press **Stop**. The app
-uses the server's memory and processor. Click and type in the window as if the app were open here.
+A project appears in the list by itself the first time its work is sent. All worktrees of a repository are one project. Its page shows the open app,
+which you use as if it were open here, the tests while they run, or which of them failed. **Full Screen** shows only the app: move the pointer to the
+top to stop it or leave. The **…** menu keeps this project's tests or apps on this Mac. **Remove Project** there deletes its results, and its copy and
+builds on the other Mac. Your repository is not touched.
 
-The menu bar icon lists this Mac, then each other one with what is running there, and shows or stops it. Click a Mac to open its page. Past runs are under
-the projects on that Mac's page.
-
-**Show in Xcode**, in the same menu as the branch, adds a scheme of your own named after the server, such as `App (mini)`, to every
-worktree. Choose it and Xcode's Run does the same and builds nothing on your Mac. It is kept in `xcuserdata`, which Git must ignore.
-
-`mbt run --host mini --project App.xcodeproj --scheme App` does the same from Terminal. The server needs Screen Recording
-allowed for Mac Build Tools, and Accessibility for clicking and typing. Only the app's own windows are sent, and input goes
-to that app alone. Mac apps only.
-
-### Coding agents
-
-On the Mac where your agents work, open **Settings** and choose the other Mac in **Run agents’ tests on**. Choose **This Mac** to run them here again. When Claude Code or Codex is about to run a full Xcode
-test suite, UI tests or a Mac app it built, it is told to use that Mac instead. Builds, `swift test` and a few named unit tests stay on
-this Mac, and so does everything you start yourself. A test behind `make` or a script is found too, if its commands can be read there.
-
-Choosing another Mac adds one hook to `~/.claude/settings.json` and `~/.codex/hooks.json`, and a short skill named `mac-build-tools` for each. Choosing
-**This Mac** removes only those. Restart sessions that are already open. Codex asks you to trust the hook first. iPhone apps can be tested there but not opened yet.
-
-**Show Hook Changes** there, or `mbt agents --show`, shows every line it adds. `mbt agents --host mini` and `mbt agents --off` do the same as the menu. To let an agent run something here once, tell it to put `MBT_LOCAL=1` before the command.
+`mbt test` and `mbt run --project App.xcodeproj --scheme App` do the same from Terminal, and `mbt agents` the same as the switch. The other Mac needs
+Screen Recording allowed for Mac Build Tools to show an app, and Accessibility for clicking and typing. Its Settings ask for both. Only the app's own
+windows are sent, and input goes to that app alone.
 
 ### Test environments
 
-Any Mac can send work, accept it, or both. Select **This Mac** and turn on **Accept work** to let your paired Macs build, run
-and test here. Turning it off stops what they have running.
+Any Mac can use others, be used by them, or both. A Mac takes connections only while another Mac is paired to use it, or for the five minutes of an
+invitation. **Settings → Macs that can use this one** lists them. Remove the last one and it stops listening. Their code runs as you and can reach your
+files, so invite only Macs you trust. Quit the app to pause them all.
 
-To send every plain `mbt test` to a paired Mac, select it, choose **Options** and turn on **Run my tests here**. Turn it off and
-the same command runs on this Mac. `--host NAME` and `--local` choose for one run. The Xcode project never changes.
+While **Use mini** is on with **Tests**, plain `mbt test` goes there too. If you chose a Mac for it before 0.3.7, that stands until you use the switch. `--host NAME` and `--local` choose for one run. The Xcode project never changes.
 
-**Accept work in this VM**, under **Tart VM**, runs their tests in a new VM instead. Both can be on, with the same pairings. iOS tests run on
-either, on a simulator made for the test. macOS tests use the VM too when both are on, unless the sender adds `--environment mac`.
-The last one you turned on is also the default for `mbt test` jobs started on this Mac.
+**Test in this VM for other Macs**, under **Tart VM**, runs their tests in a new VM instead. iOS tests run on either, on a simulator made for the test.
+macOS tests use the VM when it is on, unless the sender adds `--environment mac`. It is then also where `mbt test --local` runs.
 
-Runs that happen on this Mac, sent or its own, are on **This Mac**. Runs you send are on the page of the Mac they went to.
-Open one for its tests and failure messages. A Tart VM on this Mac also
-shows its live screen, about 20 seconds after you open the run. A paired Mac
-reports its step and tests as they run when both Macs have 0.3.2 or newer, and sends its results at the end. The last 50 runs are kept in a private folder on
-this Mac. **Add Mac** in the sidebar adds another Mac from an invitation.
+On a Mac that only works for others, the list shows what they sent. Tests in this Mac's own Tart VM are on its page, with
+the live screen about 20 seconds after you open the run. A paired Mac
+reports its step and tests as they run when both Macs have 0.3.2 or newer, and sends its results at the end. The last 50 runs, and the last one of each project, are
+kept in a private folder on this Mac.
 
 | Environment | Where tests run | What you need |
 | --- | --- | --- |
@@ -147,9 +147,9 @@ each Mac you plan to use. The local build is ad hoc signed.
 
 ### 2. Run locally or set up a spare Mac
 
-Select **This Mac** and turn on **Accept work**, or turn it on for the VM alone under **Tart VM**. If the Tart template is missing, the
-app offers a download of about 70 GB. You can add files and folders from
-your home directory under **This Mac** and use **Test Isolation** to
+To test in a VM, choose **Tart VM**. If the Tart template is missing, the
+app offers a download of about 70 GB. Once a Mac is paired you can add files and folders from
+your home directory with **Settings → Test Folders** and use **Test Isolation** to
 verify the disposable folders and clones. See [Disposable Locations](GUIDE.md#disposable-locations).
 Tart discards the whole VM and receives no additional local folders.
 
@@ -178,12 +178,9 @@ mbt test --environment mac --project Demo.xcodeproj --scheme DemoMac
 mbt test --environment tart --project Demo.xcodeproj --scheme DemoMac
 ```
 
-For network use, turn on one or both environments on the spare Mac.
-
 Open Xcode once. For native macOS UI tests, keep the Mac signed in and
-unlocked. For iOS, install that iOS version in Xcode, or set up the Tart VM's iOS template. Turn on
-**Accept work** on **This Mac**, then choose **Settings →
-Invite a Mac → New invitation → Copy invitation**. Transfer the
+unlocked. For iOS, install that iOS version in Xcode, or set up the Tart VM's iOS template. Then choose
+**Settings → Invite a Mac → Copy Invitation**. Transfer the
 invitation privately. It expires in five minutes and works once.
 
 ### 3. Pair from your development Mac
@@ -220,10 +217,10 @@ secrets before sending it. Results go to
 
 Each host runs as many jobs at once as **Runs at once** says: one for each 8 GB of memory, up to 4, unless you change it. Others queue. Every job gets a
 temporary project copy, home directory, DerivedData and package caches.
-On **This Mac** an iOS test gets a simulator made for it, which is deleted when the test
+Outside a VM an iOS test gets a simulator made for it, which is deleted when the test
 ends, fails or is stopped. Your own simulators are never used, erased or changed.
 
-**Only pair trusted clients and run trusted projects.** When **This Mac** is on a paired client can
+**Only pair trusted clients and run trusted projects.** A paired client can
 run code as the signed-in user. Native jobs share the host desktop, Keychain
 access and installed tools. Changes outside the job folders can persist.
 For a separate macOS guest, see the [optional VM workflow](GUIDE.md#run-a-test-command-in-a-disposable-mac).

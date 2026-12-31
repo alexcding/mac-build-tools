@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess as sp
 import sys
 import time
@@ -22,7 +23,7 @@ XCTEST = re.compile(r"Test Case '-\[(\S+) (\S+)\]' (started|passed|failed|skippe
 PARALLEL = re.compile(r"Test case '(.+?)' (passed|failed|skipped) on '.*' \((\d+\.\d+) seconds\)")
 # Swift Testing prefixes each event with a symbol. "Test run" and "Test case" are not single tests.
 SWIFT = re.compile(r"^[^\x00-\x7f]\s+Test (?!run |case )(.+?)(?: with \d+ test cases?)? (started|passed|failed|skipped)\b(?: after (\d+\.\d+) seconds)?")
-XCTEST_ISSUE = re.compile(r"error: -\[(\S+) (\S+)\] : (.+)")
+XCTEST_ISSUE = re.compile(r"(?:([^/:]+\.\w+):(\d+): )?error: -\[(\S+) (\S+)\] : (.+)")
 SWIFT_ISSUE = re.compile(r"^[^\x00-\x7f]\s+Test (.+?) recorded an issue(?: with \d+ arguments? .+?)? at (.+?): (.+)")
 # Known issues and warnings do not fail a test, and their text can hold words such as "failed".
 SWIFT_NOTE = re.compile(r"^[^\x00-\x7f]\s+Test .+? recorded an? (?:known issue|issue|warning)\b")
@@ -47,6 +48,14 @@ def activity(text):
     return clean(text) if PLAIN.match(text) else None
 
 
+def shorter(text, limit=300):
+    """The file and line at the end stay."""
+    if len(text) <= limit:
+        return text
+    place = match[0] if (match := re.search(r" \([^()]+:\d+\)$", text)) and len(match[0]) < 100 else ""
+    return text[:limit - len(place)] + place
+
+
 def clean(text, limit=160):
     return "".join(c for c in text if c.isprintable())[:limit]
 
@@ -60,7 +69,7 @@ class Busy(ValueError):
 
 
 class Record:
-    def __init__(self, job, root, *, engine, host=None, client=None, echo=False, opens=False):
+    def __init__(self, job, root, *, engine, host=None, client=None, echo=False, opens=False, repository=None):
         self.partial = b""
         # Passes clicks and keys to an app this run opened.
         self.input = None
@@ -73,7 +82,8 @@ class Record:
         self.data = dict(id=key, pid=os.getpid(), project=Path(job["project"]).stem, scheme=job["scheme"],
                          path=job["project"] if client else str(root / job["project"]),
                          branch="" if client else branch(root), engine=engine, host=host,
-                         device=job["ios"], phase="Copying", started=time.time(), launched=LAUNCHED,
+                         device=job["ios"], plan=job.get("plan", ""), os=job.get("os", ""), root="" if client else str(root),
+                         repository=repository, phase="Copying", started=time.time(), launched=LAUNCHED,
                          sender=client and dict(id=client[0], name=client[1]), **({"kind": "app"} if opens else {}))
         self.save(force=True)
         prune()
@@ -131,7 +141,7 @@ class Record:
             item = dict(self.tests[name], name=name)
             if len(name) <= 300:
                 if name in self.issues:
-                    item["message"] = self.issues[name][:300]
+                    item["message"] = shorter(self.issues[name])
                 size += len(json.dumps(item))
                 if size > 10000:
                     break
@@ -180,14 +190,15 @@ class Record:
         elif match := PARALLEL.search(text):
             name, state, seconds = match[1], match[2], match[3]
         elif match := SWIFT_ISSUE.match(text):
-            self.issues.setdefault(match[1].strip('"'), f"{match[3]} ({match[2]})"[:600])
+            self.issues.setdefault(match[1].strip('"'), f"{match[3][:500]} ({match[2]})")
             return
         elif SWIFT_NOTE.match(text):
             return
         elif match := SWIFT.match(text):
             name, state, seconds = match[1].strip('"'), match[2], match[3]
         elif match := XCTEST_ISSUE.search(text):
-            self.issues.setdefault(match[1].split(".")[-1] + "/" + match[2], match[3][:600])
+            place = f" ({match[1]}:{match[2]})" if match[1] else ""
+            self.issues.setdefault(match[3].split(".")[-1] + "/" + match[4], match[5][:500] + place)
             return
         else:
             if self.data["phase"] != "Testing" and (now := activity(text)):
@@ -225,19 +236,62 @@ def branch(root):
     return Path(root).name
 
 
+def discard(path):
+    for item in (path, *(path.with_suffix(end) for end in (".jpg", ".watch", ".input"))):
+        with contextlib.suppress(OSError):
+            item.unlink()
+
+
+def one(path):
+    with contextlib.suppress(OSError, ValueError):
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
+    return {}
+
+
 def prune():
+    """The newest are kept, and the last one of each project, which its page shows."""
     with contextlib.suppress(OSError):
         files = sorted(directory().glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True)
+        if len(files) <= KEEP:
+            return
+        shown = {one(path).get("repository") for path in files[:KEEP]} | {None}
         for path in files[KEEP:]:
-            for item in (path, *(path.with_suffix(end) for end in (".jpg", ".watch", ".input"))):
-                with contextlib.suppress(OSError):
-                    item.unlink()
+            if (project := one(path).get("repository")) in shown:
+                discard(path)
+            shown.add(project)
+
+
+def going(data):
+    """Whether the process that wrote this record is still there."""
+    if data.get("ended") or not isinstance(data.get("pid"), int) or data["pid"] < 2:
+        return False
+    with contextlib.suppress(OSError, ValueError, sp.SubprocessError):
+        text = sp.run(["/bin/ps", "-o", "lstart=", "-p", str(data["pid"])], capture_output=True, text=True, timeout=5, env={"LC_ALL": "C"}).stdout
+        return abs(time.mktime(time.strptime(text.strip())) - data.get("launched", data["started"])) < 60
+    return False
+
+
+def read(repository, sender=None):
+    """A project's records: this Mac's own, or those a paired Mac sent."""
+    return [data for path in directory().glob("*.json") if (data := one(path)).get("repository") == repository
+            and (data.get("sender") or {}).get("id") == sender]
+
+
+def forget(repository, sender=None, results=None):
+    """results is the app's own folder. A result put elsewhere is the person's."""
+    for data in read(repository, sender):
+        if results and data.get("result"):
+            folder = Path(data["result"]).parent
+            if folder.parent.resolve() == results.resolve() and folder.name.startswith("run-"):
+                shutil.rmtree(folder, ignore_errors=True)
+        discard(directory() / (Path(str(data.get("id"))).name + ".json"))
 
 
 @contextlib.contextmanager
-def track(job, root, *, engine, host=None, client=None, echo=False, opens=False):
+def track(job, root, *, engine, host=None, client=None, echo=False, opens=False, repository=None):
     """client is the (id, name) of a paired Mac that sent this test here."""
-    record = Record(job, root, engine=engine, host=host, client=client, echo=echo, opens=opens)
+    record = Record(job, root, engine=engine, host=host, client=client, echo=echo, opens=opens, repository=repository)
     try:
         yield record
     except (KeyboardInterrupt, InterruptedError):

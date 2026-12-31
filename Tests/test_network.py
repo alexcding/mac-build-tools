@@ -164,6 +164,9 @@ class NetworkTests(unittest.TestCase):
         cls.tmp.cleanup()
 
     def setUp(self):
+        base = patch.object(wire, "BASE", self.root / "Base")
+        base.start()
+        self.addCleanup(base.stop)
         # Submissions leave a run record. Keep it out of this Mac's own list.
         folder = patch.object(network.records, "directory", return_value=self.root / "Runs")
         folder.start()
@@ -253,6 +256,44 @@ class NetworkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "denied"):
             self.invoke(peer)
         self.assertEqual(self.started, 0)
+
+    def test_a_removed_project_leaves_nothing_there_and_no_other_one_is_touched(self):
+        mine, other = self.pair(), self.pair()
+        one, two = "a" * 32, "b" * 32
+        for peer, key in ((mine, one), (mine, two), (other, one)):
+            (self.host.kept.place(peer["id"], key) / "file").write_text("x")
+            with network.records.track(MAC, self.root, engine="mac", client=(peer["id"], "Test"), repository=key):
+                pass
+        def left():
+            return sorted((data["sender"]["id"], data["repository"]) for path in network.records.directory().glob("*.json")
+                          if (data := network.records.one(path)).get("sender"))
+        def ask(**changes):
+            with wire.connect(mine) as sock:
+                wire.send(sock, action="remove", id=mine["id"], token=mine["token"], **changes)
+                return network.response(sock)
+        for bad in ("..", "a" * 31, None):
+            with self.assertRaisesRegex(ValueError, "Invalid"):
+                ask(repository=bad)
+        run = self.host.active["x"] = runner_host.Run(mine["id"], False)
+        run.project = self.host.owned(mine["id"], one)
+        with self.assertRaisesRegex(ValueError, "Stop it first"):
+            ask(repository=one)
+        del self.host.active["x"]
+        ask(repository=one)
+        folder = self.host.kept.folder
+        self.assertEqual([(folder / peer["id"] / key).exists() for peer, key in ((mine, one), (mine, two), (other, one))], [False, True, True])
+        self.assertEqual(left(), sorted([(mine["id"], two), (other["id"], one)]))
+        # From the sending side, with one more Mac that does not answer.
+        for name, peer in (("mini", mine), ("away", dict(mine, port=9))):
+            network.peers().mkdir(parents=True, exist_ok=True)
+            wire.save(network.peers() / (name + ".json"), peer)
+        with network.records.track(MAC, self.root, engine="mac", host="mini", repository=two) as record:
+            with self.assertRaisesRegex(ValueError, "Stop it first"):
+                network.remove(two)
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            network.remove(two)
+        self.assertIn("copy on away could not", said.getvalue())
+        self.assertFalse(record.file.exists() or (folder / mine["id"] / two).exists())
 
     def test_environment_option(self):
         command = ["test", "--project", MAC["project"], "--scheme", "Demo"]

@@ -1,6 +1,7 @@
 """Roles, settings and repository copies between two ends on this Mac. No Xcode and no real runner data."""
 import json
 from pathlib import Path
+import shutil
 import subprocess as sp
 import tempfile
 import time

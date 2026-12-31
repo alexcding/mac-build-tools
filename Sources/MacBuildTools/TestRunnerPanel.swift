@@ -1,78 +1,53 @@
 import SwiftUI
 
-/// One place tests run: its switch, what is running there and what ran before.
-struct TestRunnerPanel: View {
-    let environment: RelayDestination
+/// This Mac's own VM: its screen, its images and whether other Macs' tests run in it.
+struct TartPanel: View {
     @ObservedObject var runner: NetworkRunner
-    @ObservedObject var power: HostPower
     @ObservedObject var store: RunStore
     @ObservedObject var installer: Console
     @ObservedObject var library: VMImages
     @ObservedObject var mac: IsolatedMac
-    @ObservedObject var projects: RemoteProjects
     @Binding var status: TartStatus?
     @Binding var operation: String
     @Binding var copying: Bool
     /// Only the VM shows, in full screen.
     let alone: Bool
     let fullScreen: () -> Void
-    let invite: () -> Void
     let open: (TestRun) -> Void
-    @State private var locations = false
-    @State private var pictures = AppPicture.allowed
-    @State private var clicks = AppInputPoster.allowed
 
-    private var tart: Bool { environment == .tart }
-    private var on: Bool { runner.wanted.contains(environment) || runner.sharing.contains(environment) }
+    private var on: Bool { runner.wanted.contains(.tart) || runner.sharing.contains(.tart) }
     private var installing: Bool { installer.running && operation != "status" }
-    private var ready: Bool { !tart || (status?.ready == true && !installing) }
+    private var ready: Bool { status?.ready == true && !installing }
     /// The one that is running, else the chosen one.
     private var image: VMImage? {
         if mac.busy { return library.images.first { $0.path == mac.base?.path } }
         return library.images.first { $0.id == library.current } ?? library.images.first(where: \.mac) ?? library.images.first
     }
-    private var checking: Bool { tart && status == nil && installer.running && !installing }
+    private var checking: Bool { status == nil && installer.running && !installing }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if tart {
-                HStack(alignment: .top, spacing: 0) {
-                    VStack(spacing: 0) {
-                        if !mac.busy { notices }
-                        VMScreen(mac: mac, library: library, image: image, changed: check, open: run)
-                    }
-                    if !alone {
-                        Divider()
-                        SidePane { options }
-                    }
-                }.padding(.top, alone ? 0 : 14)
-            } else {
-                PageScroll { content }
+        HStack(alignment: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                if !mac.busy { notices }
+                VMScreen(mac: mac, library: library, image: image, changed: check, open: run)
             }
-        }
-        .sheet(isPresented: $locations) {
-            VStack(spacing: 14) {
-                DisposablePanel(copying: $copying, sharing: runner.active)
+            if !alone {
                 Divider()
-                HStack {
-                    Spacer()
-                    Button("Done") { locations = false }.keyboardShortcut(.cancelAction).disabled(copying)
-                }
-            }.padding(22).frame(width: 660, height: 560)
+                SidePane { options }
+            }
         }
     }
 
     // MARK: Page
 
-    // A run sent to another Mac is on that server's page.
-    private var running: [TestRun] { store.running.filter { $0.host == nil && $0.environment == environment } }
-    private var trouble: String { runner.problem }
+    // A run sent to another Mac is on its project's page.
+    private var running: [TestRun] { store.running.filter { $0.host == nil && $0.environment == .tart } }
 
     /// Over the VM's screen, and only when there is something to say.
     private var notices: some View {
         VStack(alignment: .leading, spacing: 0) {
             TartSetup(status: $status, installer: installer, operation: $operation, locked: runner.active || copying)
-            if !trouble.isEmpty { failure(trouble) }
+            if !runner.problem.isEmpty { failure(runner.problem) }
             if let message = mac.message, message != IsolatedMac.deleted { failure(message) }
             ForEach(running) { run in RunningCard(run: run, runner: runner, expected: store.expected(run)) { open(run) }.padding(.vertical, 12) }
         }.padding(.horizontal, 20).frame(maxWidth: .infinity, alignment: .leading)
@@ -82,72 +57,17 @@ struct TestRunnerPanel: View {
         Text(text).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.vertical, 12)
     }
 
-    private var content: some View {
-        let running = running
-        let finished = store.finished.filter { $0.host == nil && $0.environment == environment }
-        return VStack(alignment: .leading, spacing: 24) {
-            if on && power.locked == true {
-                Label("Unlock this Mac to run native UI tests.", systemImage: "lock.fill").foregroundStyle(.orange)
-            }
-            if !trouble.isEmpty { Text(trouble).foregroundStyle(.red).textSelection(.enabled) }
-            ForEach(running) { run in RunningCard(run: run, runner: runner, expected: store.expected(run)) { open(run) } }
-            ProjectLanes(server: nil, projects: projects, store: store, runner: runner, open: open)
-            if !finished.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionTitle("Recent runs")
-                    VStack(spacing: 0) { ForEach(finished.prefix(8)) { run in RunRow(run: run) { open(run) } } }
-                }
-            }
-            others
-        }
-    }
-
     private var state: String {
         if runner.stopping { return "Turning off…" }
-        if on { return runner.address.isEmpty || !runner.confirmed.contains(environment) ? "Turning on…" : "Their Mac app tests run in a new VM each time." }
+        if on { return runner.active && !runner.confirmed.contains(.tart) ? "Turning on…" : "Their Mac app tests run in a new VM each time." }
         if checking { return "Checking the VM…" }
         return ready ? "Run their tests in a new VM, deleted after each." : "Set up the VM first."
     }
 
-    /// The Macs that send work here, and what they may do.
-    private var others: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                SectionTitle("Macs that send work here")
-                Spacer()
-                Button("Test Folders") { locations = true }
-                Button("Add or Manage", action: invite)
-            }.padding(.bottom, 6)
-            ForEach(runner.clients) { client in
-                Divider()
-                HStack(spacing: 9) {
-                    Image(systemName: "laptopcomputer").foregroundStyle(.secondary)
-                    Text(client.name).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Text(client.state).foregroundStyle(.secondary)
-                }.frame(height: 38)
-            }
-            if runner.clients.isEmpty { note(runner.active ? "None yet." : "Turn on Accept work to let your other Macs run their projects here.") }
-            if on {
-                note("Their code runs as you and can reach your files. Only pair Macs you trust.")
-                if !pictures {
-                    note("To let them see an app they run here, allow Screen Recording. Only that app’s windows are sent.")
-                    Button("Allow Screen Recording") { pictures = CGRequestScreenCaptureAccess() }.padding(.top, 8)
-                }
-                if !clicks {
-                    note("To let them click and type in that app, allow Accessibility.")
-                    Button("Allow Accessibility") {
-                        clicks = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-                    }.padding(.top, 8)
-                }
-            }
-        }
-    }
-
     private var toggle: some View {
-        OptionToggle(title: "Accept work in this VM", detail: state,
-                     value: Binding(get: { on }, set: { if $0 { runner.accept(environment) } else { runner.turnOff(environment) } }))
-            .disabled(runner.stopping || copying || (!on && !ready))
+        OptionToggle(title: "Test in this VM for other Macs", detail: state,
+                     value: Binding(get: { on }, set: { runner.testInVM($0) }))
+            .disabled(runner.stopping || runner.undecided || copying || (!on && !ready))
     }
 
     // MARK: Options
@@ -172,10 +92,6 @@ struct TestRunnerPanel: View {
         toggle
     }
 
-    private func note(_ text: String) -> some View {
-        Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
-    }
-
     /// The chosen image may be ready where the one before was not.
     private func check() {
         guard !installer.running else { return }
@@ -188,31 +104,6 @@ struct TestRunnerPanel: View {
         mac.start(base: URL(fileURLWithPath: image.path))
     }
 
-}
-
-struct RunRow: View {
-    let run: TestRun
-    let open: () -> Void
-
-    var body: some View {
-        let outcome = run.outcome(alive: false)
-        Button(action: open) {
-            VStack(spacing: 0) {
-                Divider()
-                HStack(spacing: 12) {
-                    Image(systemName: outcome == .passed ? "checkmark" : outcome == .failed ? "xmark" : "stop.fill")
-                        .foregroundStyle(outcome == .passed ? Color.ready : outcome == .failed ? .red : .secondary).frame(width: 18)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(run.scheme).fontWeight(.medium)
-                        Text(run.origin).font(.callout).foregroundStyle(.secondary)
-                    }.lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-                    Text(run.summary(alive: false)).monospacedDigit()
-                    Text(run.started, format: .relative(presentation: .named)).font(.callout).foregroundStyle(.secondary)
-                        .lineLimit(1).frame(width: 92, alignment: .trailing)
-                }.frame(height: 48).contentShape(Rectangle())
-            }
-        }.buttonStyle(.plain)
-    }
 }
 
 struct RunningCard: View {
@@ -268,9 +159,29 @@ struct RunPage: View {
     let run: TestRun
     @ObservedObject var store: RunStore
     let runner: NetworkRunner
-    let back: () -> Void
+    let back: (() -> Void)?
     @State private var stopping = false
-    @State private var failuresOnly = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PageHeader(title: run.scheme, detail: run.origin + (run.device.map { $0.isEmpty ? "" : ", \($0)" } ?? ""), back: back) {
+                if store.live.contains(run.id) {
+                    Button(stopping ? "Stopping…" : "Stop") { stopping = true; run.stop(runner) }.disabled(stopping)
+                } else if let result = run.result, FileManager.default.fileExists(atPath: result) {
+                    Button("Show Log") { NSWorkspace.shared.open(URL(fileURLWithPath: result)) }.help("Open the full result in Xcode")
+                }
+            }
+            Divider()
+            if run.isApp { AppScreen(run: run, store: store) } else { RunBody(run: run, store: store) }
+        }
+    }
+}
+
+/// A test while it runs, and what came of it after.
+struct RunBody: View {
+    let run: TestRun
+    @ObservedObject var store: RunStore
+    @State private var passedShown = false
 
     private var alive: Bool { store.live.contains(run.id) }
     /// A VM here always has a screen to show. Anything else has once its first picture came.
@@ -281,27 +192,19 @@ struct RunPage: View {
     }
 
     var body: some View {
-        let outcome = run.outcome(alive: alive)
-        VStack(spacing: 0) {
-            PageHeader(title: run.scheme, detail: run.origin + (run.device.map { $0.isEmpty ? "" : ", \($0)" } ?? ""),
-                       back: back) {
-                if alive {
-                    Button(stopping ? "Stopping…" : "Stop") { stopping = true; run.stop(runner) }.disabled(stopping)
-                } else if let result = run.result, FileManager.default.fileExists(atPath: result) {
-                    Button("Open Results in Xcode") { NSWorkspace.shared.open(URL(fileURLWithPath: result)) }
-                }
-            }
-            Divider()
-            HStack(alignment: .top, spacing: 24) {
-                if hasScreen {
-                    VStack(spacing: 14) { screen; timeline }.frame(maxWidth: .infinity)
-                }
-                VStack(alignment: .leading, spacing: 14) {
-                    summary(outcome)
-                    if alive && !hasScreen { timeline }
-                    tests
-                }.frame(maxWidth: hasScreen ? 280 : .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }.padding(.horizontal, 28).padding(.vertical, 22).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        Group {
+            if alive {
+                HStack(alignment: .top, spacing: 24) {
+                    if hasScreen {
+                        VStack(spacing: 14) { screen; timeline }.frame(maxWidth: .infinity)
+                    }
+                    VStack(alignment: .leading, spacing: 14) {
+                        summary
+                        if !hasScreen { timeline }
+                        tests
+                    }.frame(maxWidth: hasScreen ? 280 : .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }.padding(.horizontal, 28).padding(.vertical, 22).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else { result }
         }
         .onAppear { if alive { store.watching = run.id } }
         // The next page appears before this one goes.
@@ -341,47 +244,70 @@ struct RunPage: View {
         }.accessibilityElement(children: .ignore).accessibilityLabel("Step: " + run.phase)
     }
 
-    @ViewBuilder private func summary(_ outcome: TestRun.Outcome) -> some View {
+    private var summary: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if outcome == .running && !run.tests.isEmpty {
+                if !run.tests.isEmpty {
                     Text("\(run.passed)").font(.system(size: 40, weight: .bold)).monospacedDigit().contentTransition(.numericText())
                     Text(store.expected(run).map { "passed, \($0) last time" } ?? "tests passed").foregroundStyle(.secondary)
                 } else {
-                    Text(run.summary(alive: alive)).font(.system(size: 28, weight: .bold))
+                    Text(run.summary(alive: true)).font(.system(size: 28, weight: .bold))
                 }
             }
-            if outcome == .running {
-                HStack(spacing: 6) {
-                    Text(run.started, style: .timer).monospacedDigit().fixedSize()
-                    if let now = run.activity { Text(now).lineLimit(1).truncationMode(.middle).help(now) }
-                }.foregroundStyle(.secondary)
-            }
-            if let ended = run.ended {
-                let time = Duration.seconds(ended.timeIntervalSince(run.started)).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
-                Text("\(run.started.formatted(date: .abbreviated, time: .shortened)), \(time)").foregroundStyle(.secondary)
-            }
-            if let problem = run.problem, !problem.isEmpty { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
+            HStack(spacing: 6) {
+                Text(run.started, style: .timer).monospacedDigit().fixedSize()
+                if let now = run.activity { Text(now).lineLimit(1).truncationMode(.middle).help(now) }
+            }.foregroundStyle(.secondary)
         }
     }
 
+    /// A running test follows its newest line.
     @ViewBuilder private var tests: some View {
-        let failed = run.failed
-        if failed > 0 && failed < run.tests.count {
-            Picker("Show", selection: $failuresOnly) {
-                Text("All \(run.tests.count)").tag(false)
-                Text("\(failed) failed").tag(true)
-            }.pickerStyle(.segmented).labelsHidden().fixedSize()
-        }
-        // Failures lead a finished run. A running one follows its newest test.
-        let list = failuresOnly ? run.tests.filter { $0.state == "failed" }
-            : alive ? run.tests.reversed() : run.tests.filter { $0.state == "failed" } + run.tests.filter { $0.state != "failed" }
-        if list.isEmpty {
-            Text(alive ? run.host == nil || run.phase != "Running" ? "Tests appear here as they run." : "\(run.place) returns the tests when the run ends."
-                 : "No individual tests were reported.").foregroundStyle(.secondary)
+        if run.tests.isEmpty {
+            Text(run.host == nil || run.phase != "Running" ? "Tests appear here as they run." : "\(run.place) returns the tests when the run ends.").foregroundStyle(.secondary)
         }
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) { ForEach(list) { test($0) } }
+            LazyVStack(alignment: .leading, spacing: 0) { ForEach(run.tests.reversed()) { test($0) } }
+        }
+    }
+
+    // MARK: After it ended
+
+    private var result: some View {
+        let failed = run.tests.filter { $0.state == "failed" }, passed = run.tests.filter { $0.state == "passed" }, rest = run.tests.count - failed.count - passed.count
+        return PageScroll {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                Text(run.line(alive: false)).font(.system(size: 24, weight: .bold)).padding(.bottom, 14)
+                if let problem = run.problem, !problem.isEmpty {
+                    Text(problem).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.bottom, 14)
+                }
+                if run.tests.isEmpty { Text("No single tests were reported. The log says more.").foregroundStyle(.secondary) }
+                ForEach(failed) { failure($0) }
+                if !passed.isEmpty {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle").foregroundStyle(Color.ready).frame(width: 18)
+                        Text((failed.isEmpty && run.outcome(alive: false) == .passed ? "Each test" : "\(passed.count) test\(passed.count == 1 ? "" : "s") passed") + (rest > 0 ? ", \(rest) skipped" : ""))
+                        Spacer()
+                        Button(passedShown ? "Hide" : "Show") { passedShown.toggle() }.buttonStyle(.link)
+                    }.frame(height: 44)
+                    if passedShown { ForEach(passed) { test($0) } }
+                }
+            }
+        }
+    }
+
+    private func failure(_ item: TestRun.Test) -> some View {
+        let (message, place) = item.told
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.circle").foregroundStyle(.red).frame(width: 18)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.name).fontWeight(.semibold).lineLimit(2).truncationMode(.middle)
+                    if !message.isEmpty { Text(message).fixedSize(horizontal: false, vertical: true) }
+                    if !place.isEmpty { Text(place).font(.callout).foregroundStyle(.secondary) }
+                }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(.vertical, 13)
+            Divider()
         }
     }
 
@@ -406,6 +332,15 @@ struct RunPage: View {
                 Text(message).font(.callout).foregroundStyle(.red).textSelection(.enabled).padding(.leading, 26).padding(.bottom, 8)
             }
         }.accessibilityElement(children: .combine).accessibilityValue(item.state)
+    }
+}
+
+extension TestRun.Test {
+    /// What went wrong, and the file and line that Xcode put after it.
+    var told: (message: String, place: String) {
+        guard let message else { return ("", "") }
+        guard let match = message.firstMatch(of: /\s*\(([^()\/]+\.\w+):(\d+)(?::\d+)?\)$/) else { return (message, "") }
+        return (String(message[..<match.range.lowerBound]), "\(match.1), line \(match.2)")
     }
 }
 

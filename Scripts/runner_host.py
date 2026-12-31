@@ -45,7 +45,7 @@ class Run:
         self.frame, self.record, self.folder = None, None, None
         # The screen or the VM, which only one run can have at a time.
         self.needs, self.queued, self.running, self.started = set(), False, False, 0
-        self.project, self.lane = None, 0
+        self.project, self.repository, self.lane = None, None, 0
 
 
 class Progress:
@@ -258,6 +258,8 @@ class Host:
                             self.manage(sock, request)
                         elif request.get("action") == "picture":
                             self.picture(sock, request)
+                        elif request.get("action") == "remove":
+                            self.remove(sock, request)
                         elif request.get("action") == "watch":
                             self.watch(sock, request)
                         else:
@@ -348,6 +350,24 @@ class Host:
             if self.active:
                 raise ValueError("A test is running. Clear the storage when it ends.")
             self.kept.clear()
+
+    def remove(self, sock, request):
+        """Delete what is kept of one of the asker's own projects, and its results."""
+        repository = mirror.valid_key(request.get("repository"))
+        with self.mutex:
+            key, client = self.authorize(request, "test")
+            if any(run.project == self.owned(key, repository) for run in self.active.values()):
+                raise ValueError("This project is running there. Stop it first.")
+            self.kept.clear(key, repository)
+            name = client["name"]
+        records.forget(repository, sender=key)
+        options.log(self.folder, name, "Removed a project")
+        wire.send(sock, removed=True)
+
+    @staticmethod
+    def owned(key, repository):
+        """No other client's project shares it."""
+        return wire.digest(f"{key}/{repository}".encode())[:32]
 
     def manage(self, sock, request):
         """Report this Mac, and for an admin change it first. A change names only what it changes."""
@@ -513,7 +533,7 @@ class Host:
         with self.mutex:
             name = self.clients.get(run.key, {}).get("name", "Paired Mac")
             going = sum(other.running for other in self.active.values())
-        with records.track(job, self.sessions, engine=engine, client=(run.key, name), opens=run.opens) as record:
+        with records.track(job, self.sessions, engine=engine, client=(run.key, name), opens=run.opens, repository=run.repository) as record:
             progress.record = record
             with self.mutex:
                 run.frame, run.record = record.frame, record
@@ -549,16 +569,15 @@ class Host:
                     engine = self.choose(dict(request, engine="mac") if opens else request)
                     run.engine, run.needs = engine, {"vm"} if engine == "tart" else {"screen"} if opens else set()
                 if opens and not pictures.allowed():
-                    raise ValueError("The other Mac cannot show the app’s window yet. There, open This Mac in Mac Build Tools "
+                    raise ValueError("The other Mac cannot show the app’s window yet. There, open Settings in Mac Build Tools "
                                      "and choose Allow Screen Recording.")
             if not only:
                 self.check_open(run)
-            # No other client's project shares it.
-            project = wire.digest(f"{key}/{repository}".encode())[:32]
+            project = self.owned(key, repository)
             keeps = mirrored or (settings["cache"] and engine == "mac")
             with self.mutex:
                 folder = self.kept.place(key, repository) if keeps else None
-                run.folder, run.project = folder, project
+                run.folder, run.project, run.repository = folder, project, repository
             with tempfile.TemporaryFile(dir=self.sessions) as source, tempfile.TemporaryFile(dir=self.sessions) as output:
                 wire.send(sock, ready=True, engine=engine, **({"mirror": True} if mirrored else {}))
                 self.receive(sock, request, source, stopped, folder if mirrored else None)

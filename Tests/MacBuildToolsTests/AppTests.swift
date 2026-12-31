@@ -4,7 +4,7 @@ import Testing
 
 @Test @MainActor func dashboardLayout() throws {
     let _ = NSApplication.shared
-    let view = NSHostingView(rootView: Dashboard(page: .here(.projects)))
+    let view = NSHostingView(rootView: Dashboard(page: .home))
     view.frame = CGRect(x: 0, y: 0, width: 850, height: 620)
     view.layoutSubtreeIfNeeded()
     #expect(!view.hasAmbiguousLayout)
