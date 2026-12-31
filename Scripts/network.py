@@ -18,6 +18,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agents
 import runner_jobs as jobs
 import runner_locations as locations
 import runner_mirror as mirror
@@ -283,7 +284,7 @@ def submit(peer, job, root, results, engine=None, *, alias=None, opens=False, sh
         size, listed = source.tell(), mirror.packed(mirror.index(source))
         # A host before 0.3.3 ignores the index and takes the whole project.
         request = dict(index=len(listed), repository=mirror.repository(root), action="run" if opens else "test", id=peer["id"],
-                       token=peer["token"], job=job, size=size, progress=True, **({"engine": engine} if engine else {}))
+                       token=peer["token"], job=job, size=size, progress=True, run=record.data["id"], **({"engine": engine} if engine else {}))
         with admitted(peer, request) as (sock, reply):
             if reply.get("ready") is not True:
                 raise ValueError("Runner rejected the project.")
@@ -300,12 +301,17 @@ def submit(peer, job, root, results, engine=None, *, alias=None, opens=False, sh
             # The host returns its log at the end. A host before 0.3.2 says nothing until then.
             record.phase("Running")
             sock.settimeout(2500)
+            waited = time.monotonic()
             # The other Mac closes an open app by itself after its own limit.
             deadline = time.monotonic() + (9 * 3600 if opens else 2700) + settings.WAIT_LIMIT
-            with (pictures.stream if opens else pictures.follow)(peer, record.frame):
+            with (pictures.stream if opens else pictures.follow)(peer, record.frame, record.data["id"]):
                 while "progress" in (done := response(sock)):
                     record.merge(done["progress"])
-                    if time.monotonic() >= deadline:
+                    if record.data["phase"] == "Queued":
+                        # Its turn has a limit of its own there.
+                        deadline += time.monotonic() - waited
+                    waited = time.monotonic()
+                    if waited >= deadline:
                         raise TimeoutError("The other Mac took too long.")
                     # It speaks every 15 seconds. Checking and packing a large result can take minutes.
                     sock.settimeout(300)
@@ -344,6 +350,8 @@ def main(args):
     if args[:1] == ["_hosts"] and len(args) == 2:
         hosts(json.loads(args[1]))
         return 0
+    if args == ["_agent-hook"]:
+        return agents.hook(sys.stdin)
     parser = argparse.ArgumentParser(prog="mbt")
     commands = parser.add_subparsers(dest="action", required=True)
     folders = commands.add_parser("locations", help="View or change this Mac’s runner folders.")
@@ -361,6 +369,10 @@ def main(args):
     choose.add_argument("--json", action="store_true")
     choose.add_argument("--clear", action="store_true", help="Delete the kept copies and compile caches there.")
     choose.add_argument("changes", nargs="*", metavar="NAME=VALUE", help="For example jobs=4 or cache=off.")
+    helpers = commands.add_parser("agents", help="Send the full tests and Mac apps that Claude and Codex run to a paired Mac.")
+    which = helpers.add_mutually_exclusive_group()
+    which.add_argument("--host", dest="alias", help="Paired Mac name. Omit to see what is set.")
+    which.add_argument("--off", action="store_true", help="Remove the hook and skill. Agents run everything here again.")
     app = commands.add_parser("run", help="Build a Mac app on a paired Mac, open it there and show its window here.")
     app.add_argument("--host", dest="alias", help="Paired Mac name. Omit for the one switched on in the app, or the only one.")
     app.add_argument("--project", required=True)
@@ -389,6 +401,16 @@ def main(args):
         report = {"options": settings.change(settings.parse(options.changes)) if options.changes else settings.read()}
         print(json.dumps(report)) if options.json else show(report)
         return 0
+    if options.action == "agents":
+        if options.alias and not alias_file(options.alias).exists():
+            raise ValueError("Unknown Mac. Use mbt hosts, then mbt pair NAME.")
+        if options.alias or options.off:
+            done = " and ".join(agents.choose(options.alias))
+            print(f"{done} will use {options.alias}. Sessions already open may need a restart, and Codex asks you to trust the hook."
+                  if options.alias else "Agents run everything on this Mac.")
+        else:
+            print(f"Agents use {agents.host()}." if agents.host() else "Agents run everything on this Mac.")
+        return 0
     if options.action == "locations":
         locations.configure(wire.BASE, options)
         return 0
@@ -411,6 +433,13 @@ def main(args):
                   else sys.stdin.readline(2049)).strip()
         pair(options.alias, invite, options.address)
     elif options.action == "forget":
+        if agents.host() == options.alias:
+            try:
+                agents.choose(None)
+            except ValueError as error:
+                # The hook does nothing without a paired Mac.
+                agents.choice().unlink(missing_ok=True)
+                print(f"The agents' hook is still installed. {error}", file=sys.stderr)
         file.unlink()
         # Tests sent there by default run here again.
         chosen = wire.BASE / "default-server"

@@ -2,6 +2,8 @@ import SwiftUI
 
 /// How a Mac runs tests from other Macs. The same options here and on a paired Mac.
 struct RunnerOptions: Decodable, Equatable, Sendable {
+    /// Nil where the other Mac's version runs one at a time.
+    var runs: Int? = 2
     var jobs = 2
     var mirror = true
     var cache = true
@@ -9,9 +11,10 @@ struct RunnerOptions: Decodable, Equatable, Sendable {
     var wait = true
 
     init() {}
-    private enum Key: CodingKey { case jobs, mirror, cache, storageGB, wait }
+    private enum Key: CodingKey { case runs, jobs, mirror, cache, storageGB, wait }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: Key.self)
+        runs = try values.decodeIfPresent(Int.self, forKey: .runs)
         jobs = try values.decodeIfPresent(Int.self, forKey: .jobs) ?? jobs
         mirror = try values.decodeIfPresent(Bool.self, forKey: .mirror) ?? mirror
         cache = try values.decodeIfPresent(Bool.self, forKey: .cache) ?? cache
@@ -197,11 +200,16 @@ struct RunnerOptionRows: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if work { number("Build jobs", "More is faster and uses more memory.", "jobs", options.jobs, [1, 2, 4, 6, 8, 12, 16], "") }
+            if work {
+                if let runs = options.runs {
+                    number("Runs at once", "Each has its own folder. More start only while memory is free. UI tests and apps take turns.", "runs", runs, [1, 2, 3, 4, 6, 8], "")
+                }
+                number("Files compiled at once", "Shared by the builds running. More is faster and uses more memory.", "jobs", options.jobs, [1, 2, 4, 6, 8, 12, 16], "")
+            }
             if kept {
             OptionToggle(title: "Keep a copy of projects", detail: "Runs send only changed files.", value: toggle("mirror", options.mirror))
-            OptionToggle(title: "Keep compiled code", detail: "Xcode reuses it in the next run. Not used in VMs.", value: toggle("cache", options.cache))
-            number("Storage limit", "The oldest project goes first.", "storageGB", options.storageGB, [5, 10, 20, 50, 100], " GB")
+            OptionToggle(title: "Keep builds", detail: "The next run builds only what changed. Not used in VMs.", value: toggle("cache", options.cache))
+            number("Storage limit", "What was used longest ago goes first.", "storageGB", options.storageGB, [5, 10, 20, 50, 100], " GB")
             }
             if work { OptionToggle(title: "Wait for other builds", detail: "Tests start when no other Xcode build or CI job is running.", value: toggle("wait", options.wait)) }
         }.disabled(!enabled)
@@ -240,6 +248,7 @@ struct MacPage: View {
         if mac.lost { return "Not connected" }
         if let build = report.machine.build, !build.isEmpty, report.active.isEmpty { return "Busy with \(build)" }
         guard !report.active.isEmpty else { return "Ready. Your projects run here." }
+        if report.active.count > 3 { return "\(report.active.count) runs, \(report.active.filter { $0.state == "Queued" }.count) waiting" }
         return report.active.map { $0.state + ($0.yours ? " your project" : " another Mac’s project") }.joined(separator: ", ")
     }
 
@@ -359,6 +368,11 @@ struct MacPage: View {
     @ViewBuilder private func options(_ report: HostReport) -> some View {
         OptionToggle(title: "Run my tests here", detail: "On, mbt test runs on \(name). Off, it runs on this Mac.",
                      value: Binding(get: { macs.chosen == name }, set: { macs.choose($0 ? name : nil) }))
+        OptionToggle(title: "Send agents’ work here", detail: "Claude and Codex run full tests and Mac apps on \(name). Codex asks you to trust it once.",
+                     value: Binding(get: { macs.agents == name }, set: { macs.sendAgents($0 ? name : nil) })).disabled(macs.settingAgents)
+        if !macs.agentsProblem.isEmpty {
+            Text(macs.agentsProblem).font(.callout).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
+        }
         RunnerOptionRows(options: mac.options ?? report.options, enabled: report.manages && !mac.changing, kept: false, change: mac.change)
         if let display = report.app["display"] {
             HStack {

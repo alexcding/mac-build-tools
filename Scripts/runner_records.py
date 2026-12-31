@@ -206,8 +206,8 @@ class Record:
             self.feed(b"\n")
         for name, item in list(self.tests.items()):
             if item["state"] == "running":
-                # A crash or a stop leaves a started test without a result.
-                self.tests[name] = dict(state="skipped" if stopped else "failed")
+                # A crash or a stop leaves a started test without a result. In a run that passed, only its line was missed.
+                self.tests[name] = dict(state="skipped" if stopped else "failed" if code else "passed")
         self.data.update(phase="Finished", ended=time.time(), code=code, stopped=stopped,
                          result=str(result) if result else None, problem=problem)
         self.save(force=True)

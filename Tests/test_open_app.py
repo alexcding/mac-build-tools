@@ -111,6 +111,11 @@ class HostTests(unittest.TestCase):
     def connect(self):
         return wire.connect(dict(host="127.0.0.1", port=self.host.port, pin=self.host.pin))
 
+    def open(self, key):
+        run = self.host.active[key + ":RUN"] = runner_host.Run(key, True)
+        run.state, run.engine, run.needs, run.running = runner_host.OPEN, "mac", {"screen"}, True
+        return run
+
     def test_no_app_is_opened_where_its_window_cannot_be_shown(self):
         with patch.object(pictures, "allowed", return_value=False), self.connect() as sock:
             wire.send(sock, action="run", id=self.peer["id"], token=self.peer["token"], job=JOB, size=10)
@@ -119,8 +124,7 @@ class HostTests(unittest.TestCase):
     def test_new_pictures_arrive_and_only_for_the_asker(self):
         theirs, mine = self.root / "theirs.jpg", self.root / "mine.jpg"
         with self.host.mutex:
-            self.host.active[self.peer["id"]] = ("Running an app", threading.Event(), "mac")
-            self.host.frames[self.peer["id"]] = theirs
+            self.open(self.peer["id"]).frame = theirs
         mine.with_suffix(".watch").touch()
         with pictures.stream(self.peer, mine):
             for text in (b"one", b"two"):
@@ -140,8 +144,7 @@ class HostTests(unittest.TestCase):
         mine, got = self.root / "mine.jpg", []
         run = type("Run", (), {"input": lambda _, events: got.extend(events)})()
         with self.host.mutex:
-            self.host.active[self.peer["id"]] = ("Running an app", threading.Event(), "mac")
-            self.host.records[self.peer["id"]] = run
+            self.open(self.peer["id"]).record = run
         mine.with_suffix(".watch").touch()
         pipe = mine.with_suffix(".input")
 
@@ -183,37 +186,37 @@ class HostTests(unittest.TestCase):
     def test_a_run_waits_for_the_one_it_replaces(self):
         key = self.peer["id"]
         with self.host.mutex:
-            self.host.active[key] = (runner_host.OPEN, threading.Event(), "mac")
-        request = dict(action="mirror", id=key, token=self.peer["token"], size=1, job=JOB)
-        with self.assertRaises(records.Busy), network.admitted(self.peer, request, patience=0):
+            self.open(key)
+        request = dict(action="run", id=key, token=self.peer["token"], size=1, job=JOB)
+        with self.assertRaisesRegex(records.Busy, "is open there"), network.admitted(self.peer, request, patience=0):
             pass
-        threading.Timer(1, self.host.active.pop, [key]).start()
+        threading.Timer(1, self.host.active.clear).start()
         # Free again, it is asked once more and answers for itself.
-        with self.assertRaisesRegex(ValueError, "Keeping a copy"), network.admitted(self.peer, request):
+        with patch.object(pictures, "allowed", return_value=False), self.assertRaisesRegex(ValueError, "Allow Screen Recording"), network.admitted(self.peer, request):
             pass
 
     def test_nothing_waits_behind_another_clients_app(self):
         with self.host.mutex:
-            self.host.active["other"] = (runner_host.OPEN, threading.Event(), "mac")
-        with self.connect() as sock:
-            wire.send(sock, action="test", id=self.peer["id"], token=self.peer["token"], job=JOB, size=10)
+            self.open("other")
+        with patch.object(pictures, "allowed", return_value=True), self.connect() as sock:
+            wire.send(sock, action="run", id=self.peer["id"], token=self.peer["token"], job=JOB, size=10)
             self.assertIn("has an app open", wire.receive(sock)["error"])
 
     def test_storage_in_use_by_another_client_stays(self):
         kept = self.host.kept
         for client in ("a", "b"):
             (kept.place(client, "one") / "data").write_bytes(b"x" * 50000)
-        kept.prune(0, using={"b"})
+        kept.prune(0, using=lambda: {kept.place("b", "one")})
         self.assertEqual([folder.parent.name for _, _, folder in kept.entries()], ["b"])
         with self.host.mutex:
-            self.host.active["b"] = ("Receiving", threading.Event(), None)
+            self.host.active["b"] = runner_host.Run("b", False)
         with self.assertRaisesRegex(ValueError, "Clear the storage"):
             self.host.clear()
 
     def test_no_pipe_is_made_where_the_app_takes_no_input(self):
         mine = self.root / "mine.jpg"
         with self.host.mutex:
-            self.host.active[self.peer["id"]] = ("Running an app", threading.Event(), "mac")
+            self.open(self.peer["id"])
         mine.with_suffix(".watch").touch()
         with pictures.stream(self.peer, mine):
             time.sleep(1)

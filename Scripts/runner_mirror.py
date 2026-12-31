@@ -14,7 +14,10 @@ import shutil
 import subprocess as sp
 import tarfile
 import tempfile
+import threading
+import uuid
 
+import prepare_image
 import runner_wire as wire
 
 MAX_INDEX = 32 << 20
@@ -82,9 +85,23 @@ def difference(stream, names, output):
 
 
 class Mirror:
-    def __init__(self, folder):
-        self.folder = folder
-        self.archive, self.names = folder / "copy.tar.gz", folder / "index.json"
+    """Works on a clone of the copy, so runs of one repository can bring it up to date at the same time."""
+    def __init__(self, folder, lock=None):
+        self.home, self.folder = folder, folder / ("Copy-" + uuid.uuid4().hex)
+        self.lock = lock or contextlib.nullcontext()
+        self.archive, self.names = self.folder / "copy.tar.gz", self.folder / "index.json"
+
+    def __enter__(self):
+        wire.prepare(self.home)
+        wire.prepare(self.folder)
+        with self.lock, contextlib.suppress(OSError):
+            for name in ("copy.tar.gz", "index.json"):
+                with prepare_image.regular(self.home / name) as stream:
+                    prepare_image.clone_file(stream, self.folder / name, 0o600)
+        return self
+
+    def __exit__(self, *_):
+        shutil.rmtree(self.folder, ignore_errors=True)
 
     def index(self):
         with contextlib.suppress(OSError, ValueError):
@@ -122,22 +139,36 @@ class Mirror:
         # Read back what a run will use. A damaged copy is dropped, and the next run sends everything.
         seen = index(output)
         if seen != wanted:
-            shutil.rmtree(self.folder, ignore_errors=True)
+            with self.lock:
+                (self.home / "index.json").unlink(missing_ok=True)
+                (self.home / "copy.tar.gz").unlink(missing_ok=True)
             raise ValueError("The copy on the other Mac was damaged and has been removed. Run it again.")
-        wire.prepare(self.folder)
         size = output.seek(0, os.SEEK_END)
         output.seek(0)
         with tempfile.NamedTemporaryFile(dir=self.folder, delete=False) as part:
             shutil.copyfileobj(output, part, 1 << 20)
-        self.names.unlink(missing_ok=True)
-        os.replace(part.name, self.archive)
-        wire.save(self.names, dict(size=size, files=wanted))
+        with self.lock:
+            wire.prepare(self.home)
+            (self.home / "index.json").unlink(missing_ok=True)
+            os.replace(part.name, self.home / "copy.tar.gz")
+            wire.save(self.home / "index.json", dict(size=size, files=wanted))
+
+
+def delete(*folders):
+    """Behind whoever asked. One cut short is finished at the next start."""
+    if folders:
+        threading.Thread(target=lambda: [shutil.rmtree(folder, ignore_errors=True) for folder in folders], daemon=True).start()
 
 
 class Kept:
     """What stays between runs: each paired Mac's copies and compile caches, one folder for each repository."""
-    def __init__(self, folder):
-        self.folder = folder
+    def __init__(self, folder, lock=None):
+        self.folder, self.lock = folder, lock or contextlib.nullcontext()
+        self.gone = folder.with_name("Removed.noindex")
+        # What an earlier start was still deleting.
+        delete(*self.gone.glob("*"))
+        for left in folder.glob("*/*/Copy-*"):
+            shutil.rmtree(left, ignore_errors=True)
 
     def place(self, client, key):
         folder = self.folder / client / key
@@ -147,34 +178,55 @@ class Kept:
         return folder
 
     def entries(self):
+        """Each repository's folder, and each of its build folders, whose size was taken as it was kept."""
         found = []
         for folder in self.folder.glob("*/*"):
             if folder.is_symlink() or not folder.is_dir():
                 continue
             size, used = 0, 0
-            for path in [folder, *folder.rglob("*")]:
-                with contextlib.suppress(OSError):
-                    info = path.lstat()
-                    size += info.st_blocks * 512
-                    used = max(used, info.st_mtime)
+            for place, inside, files in os.walk(folder):
+                for name in [part for part in inside if part.startswith("Warm-")]:
+                    inside.remove(name)
+                    with contextlib.suppress(OSError, ValueError, KeyError):
+                        state = wire.load(folder / name / "state.json")
+                        found.append((float(state["used"]), int(state["size"]), folder / name))
+                        # Its builds go before it does, as removing it takes them along.
+                        used = max(used, found[-1][0] + 1)
+                for path in [place, *(os.path.join(place, name) for name in files)]:
+                    with contextlib.suppress(OSError):
+                        info = os.lstat(path)
+                        size += info.st_blocks * 512
+                        used = max(used, info.st_mtime)
             found.append((used, size, folder))
         return sorted(found, key=lambda entry: entry[0])
 
     def usage(self):
         entries = self.entries()
-        return dict(bytes=sum(size for _, size, _ in entries), projects=len(entries))
+        return dict(bytes=sum(size for _, size, _ in entries), projects=sum(folder.parent.parent == self.folder for _, _, folder in entries))
 
-    def prune(self, limit, using=()):
-        """Removes what was used longest ago. The copies of the clients in using may be in use now."""
+    def prune(self, limit, using=lambda: ()):
+        """Removes what was used longest ago. using tells the repositories' folders that a run has now."""
         entries = self.entries()
         total = sum(size for _, size, _ in entries)
         for _, size, folder in entries:
             if total <= limit:
                 break
-            if folder.parent.name in using:
-                continue
-            shutil.rmtree(folder, ignore_errors=True)
+            with self.lock:
+                if not folder.exists() or {folder, folder.parent} & set(using()):
+                    continue
+                gone = self.aside(folder)
+            shutil.rmtree(gone, ignore_errors=True)
             total -= size
 
+    def aside(self, folder):
+        """Out of a new run's way at once. Deleting it can take minutes."""
+        wire.prepare(self.gone)
+        gone = self.gone / uuid.uuid4().hex
+        with contextlib.suppress(FileNotFoundError):
+            os.rename(folder, gone)
+        return gone
+
     def clear(self, client=None):
-        shutil.rmtree(self.folder / client if client else self.folder, ignore_errors=True)
+        with self.lock:
+            gone = self.aside(self.folder / client if client else self.folder)
+        delete(gone)

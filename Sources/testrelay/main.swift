@@ -18,6 +18,7 @@ Mac Build Tools • Disposable workspaces for macOS
   mbt remote NAME --project PATH --scheme SCHEME [--plan PLAN] [--ios MODEL [--os VERSION]] [--results FOLDER]
   mbt forget NAME
   mbt mirror --host NAME
+  mbt agents [--host NAME | --off]
   mbt options [--host NAME] [--json] [--clear] [NAME=VALUE ...]
   mbt demo
   mbt doctor
@@ -55,7 +56,7 @@ func main(_ args: [String]) throws -> Int32 {
         try RunnerDiscovery.cli(["_hosts", RunnerDiscovery.browse()])
     case "test" where args.contains("--user") || args.contains("--result"):
         return try TestRequest(Array(args.dropFirst())).execute()
-    case "test", "locations", "pair", "remote", "forget", "mirror", "options":
+    case "test", "locations", "pair", "remote", "forget", "mirror", "options", "agents", "_agent-hook":
         try RunnerDiscovery.cli(args)
     case "vm":
         try launchVMCommand(Array(args.dropFirst()))

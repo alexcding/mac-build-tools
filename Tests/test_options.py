@@ -87,7 +87,7 @@ class OptionsTests(unittest.TestCase):
     def test_a_damaged_file_keeps_defaults(self):
         for text in ("{", "[]", '{"jobs": 900, "other": 1, "cache": false}'):
             (self.root / "options.json").write_text(text)
-            self.assertEqual(options.read()["jobs"], 2)
+            self.assertEqual(options.read()["jobs"], options.OPTIONS["jobs"][0])
         self.assertFalse(options.read()["cache"])
 
     def test_tart_and_display(self):
@@ -111,11 +111,11 @@ class OptionsTests(unittest.TestCase):
         names = iter(["xcodebuild", "xcodebuild", None])
         phases = []
         record = type("Record", (), dict(data={}, phase=lambda self, name: phases.append((name, self.data["now"]))))()
-        with patch.object(options, "other_build", lambda: next(names)), patch.object(options.time, "sleep"), \
+        with patch.object(options, "other_build", lambda *_: next(names)), patch.object(options.time, "sleep"), \
                 patch.object(options.time, "monotonic", side_effect=range(0, 1000, 3)):
             options.wait_for_builds(lambda: False, record)
         self.assertEqual(phases, [("Waiting for another build", "xcodebuild is running on this Mac")] * 2)
-        with patch.object(options, "other_build", lambda: "xcodebuild"), self.assertRaises(InterruptedError):
+        with patch.object(options, "other_build", lambda *_: "xcodebuild"), self.assertRaises(InterruptedError):
             options.wait_for_builds(lambda: True)
 
     # Repository copies

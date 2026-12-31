@@ -165,8 +165,10 @@ struct TestRunnerPanel: View {
             VMImageList(library: library, selected: image, changed: check, locked: locked, open: run)
             Divider().padding(.vertical, 18)
         }
-        if let image { VMInfo(image: image, mac: mac, locked: locked) { Task { await library.use(image); check() } } }
-        Divider().padding(.top, 18)
+        if let image {
+            VMInfo(image: image, mac: mac, locked: locked) { Task { await library.use(image); check() } }
+            Divider().padding(.top, 18)
+        }
         toggle
     }
 

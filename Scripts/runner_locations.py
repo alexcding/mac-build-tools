@@ -116,11 +116,11 @@ def cleanup(journal):
 
 @contextlib.contextmanager
 def session(parent, overrides, journal, key=None):
-    # A single execution slot holds the journal until every volume is clean.
+    # Each run has a journal of its own, and holds it until every volume is clean.
     cleanup(journal)
     roots = {}
     records = []
-    # The same path each time for the same project lets Xcode reuse what it compiled. Runs never overlap.
+    # The same path each time for the same project lets Xcode reuse what it compiled. Runs at the same time have different keys.
     name = "mc-" + (key or uuid.uuid4().hex) + ".noindex"
 
     def allocate(folder):

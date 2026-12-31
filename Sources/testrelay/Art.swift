@@ -4,8 +4,8 @@ import SwiftUI
 struct Hero<Art: View, Actions: View>: View {
     let title: String
     let detail: String
-    /// Fills the page, or follows what is above it.
-    var fills = true
+    /// On a scrolling page, whose height it has to ask for. Elsewhere it takes the room it is given.
+    var scrolls = true
     @ViewBuilder let art: Art
     @ViewBuilder let actions: Actions
 
@@ -18,8 +18,16 @@ struct Hero<Art: View, Actions: View>: View {
             HStack(spacing: 8) { actions }.padding(.top, 18)
         }
         // A little above the middle, where the eye rests.
-        .padding(.bottom, fills ? 50 : 0).padding(.top, fills ? 0 : 44).frame(maxWidth: .infinity)
-        .containerRelativeFrame(.vertical, alignment: fills ? .center : .top) { height, _ in fills ? max(340, height - 40) : 300 }
+        .padding(.bottom, 50).frame(maxWidth: .infinity, maxHeight: scrolls ? nil : .infinity)
+        .modifier(PageHeight(on: scrolls))
+    }
+}
+
+private struct PageHeight: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        // Outside a scroll view this is the window's height, which is more than any page has.
+        if on { content.containerRelativeFrame(.vertical) { height, _ in max(340, height - 40) } } else { content }
     }
 }
 

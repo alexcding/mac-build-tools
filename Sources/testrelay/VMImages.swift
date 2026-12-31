@@ -207,7 +207,7 @@ struct VMScreen: View {
                     if mac.busy { starting } else { play(image) }
                 }
             } else if library.loaded {
-                Hero(title: "No images yet", detail: "Add a Tart Mac that has Xcode.", fills: true) { ScreenArt(tart: true) } actions: {}
+                Hero(title: "No images yet", detail: "Add a Tart Mac that has Xcode.", scrolls: false) { ScreenArt(tart: true) } actions: {}
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }

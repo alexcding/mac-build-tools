@@ -20,6 +20,7 @@ from xml.etree import ElementTree
 
 import runner_locations as locations
 import runner_pictures as pictures
+import runner_warm as warmth
 import simulator
 
 MAX_PROJECT = 512 << 20
@@ -126,6 +127,52 @@ def validate(job):
         raise ValueError("Use a single iOS device model.")
     if job["os"] and (not job["ios"] or not re.fullmatch(r"\d+(?:\.\d+){0,2}", job["os"])):
         raise ValueError("Use a numeric runtime version with --ios.")
+
+
+def uses_screen(job, stream):
+    """Whether a Mac test needs the screen, mouse and keyboard to itself. One that cannot be told is taken to."""
+    if job["ios"]:
+        return False
+    texts = {}
+    stream.seek(0)
+    try:
+        with tarfile.open(fileobj=stream, mode="r|gz") as archive:
+            for item in archive:
+                if item.isfile() and item.size < 64 << 20 and item.name.endswith((".xcscheme", ".xctestplan", "/project.pbxproj")):
+                    with archive.extractfile(item) as data:
+                        texts[item.name] = data.read().decode(errors="replace")
+    except (tarfile.TarError, OSError, EOFError):
+        # Unpacking it says what is wrong.
+        return True
+    finally:
+        stream.seek(0)
+    projects = [text for name, text in texts.items() if name.endswith(".pbxproj")]
+    if not any("bundle.ui-testing" in text for text in projects):
+        return False
+    ui = set()
+    for text in projects:
+        for block in re.findall(r"isa = PBXNativeTarget;(.*?productType = [^;]*);", text, re.S):
+            if "bundle.ui-testing" in block and (name := re.search(r'\bname = "?([^";]+)"?;', block)):
+                ui.add(name[1])
+
+    def named(suffix, stem):
+        found = [name for name in texts if name.endswith(suffix) and Path(name).stem == stem]
+        return texts[min(found, key=lambda name: not name.startswith(job["project"]))] if found else None
+
+    try:
+        plan = job["plan"]
+        if not plan:
+            action = ElementTree.fromstring(named(".xcscheme", job["scheme"])).find("TestAction")
+            plans = action.findall("TestPlans/TestPlanReference")
+            chosen = next((one for one in plans if one.get("default") == "YES"), plans[0] if plans else None)
+            if chosen is None:
+                return any(one.find("BuildableReference").get("BlueprintName") in ui
+                           for one in action.iterfind("Testables/TestableReference") if one.get("skipped") != "YES")
+            plan = Path(chosen.get("reference").split(":", 1)[1]).stem
+        targets = json.loads(named(".xctestplan", plan))["testTargets"]
+        return any(one["target"]["name"] in ui for one in targets if one.get("enabled") is not False)
+    except (TypeError, AttributeError, KeyError, IndexError, ValueError, ElementTree.ParseError):
+        return True
 
 
 def installed_environment(xcode=None):
@@ -383,15 +430,21 @@ def check_summary(path, env):
 
 
 def run_job(job, source, output, parent, cancelled, *, overrides=None, journal=None, tart=False, local=False,
-            record=None, count=2, kept=None, key=None, opens=False):
-    """opens leaves the built app open instead of testing it. kept is a folder that outlives the run, and key names the project it belongs to."""
+            record=None, count=2, kept=None, key=None, opens=False, warm=None):
+    """opens leaves the built app open instead of testing it. kept is a folder that outlives the run, and key names the project it belongs to.
+    warm is where the build folders of this key stay between runs."""
     validate(job)
     follow = {"watch": record.feed} if record else {}
     with locations.session(parent, overrides or {}, journal or parent / "pending-folders.json", key) as paths:
         root = paths.root
         project = root / "project"
-        project.mkdir()
-        unpack(source, project)
+        # With folders of its own elsewhere, a run has them to itself.
+        warm = warmth.Warm(warm, paths.xcode) if warm and not overrides else None
+        before = warm.take(root) if warm else None
+        fresh = root / "fresh" if before is not None else project
+        fresh.mkdir()
+        unpack(source, fresh)
+        files = (warmth.update(fresh, project, before) if before is not None else sorted(warmth.names(project))) if warm else []
         path = (project / job["project"]).resolve()
         if not path.is_relative_to(project) or not path.is_dir():
             raise ValueError("Project missing from snapshot.")
@@ -421,7 +474,15 @@ def run_job(job, source, output, parent, cancelled, *, overrides=None, journal=N
             if cancelled():
                 raise InterruptedError("Run cancelled.")
             if opens:
-                return open_app(job, paths, env, project, path, cancelled, record, count, kept)
+                try:
+                    code, log = open_app(job, paths, env, project, path, cancelled, record, count, kept)
+                except InterruptedError:
+                    if warm and record.data["phase"] == "Open":
+                        warm.keep(root, files, True)
+                    raise
+                if warm:
+                    warm.keep(root, files, record.data["phase"] == "Open")
+                return code, log
             if record:
                 record.phase("Building")
             with simulator.device(env, job["ios"], job["os"]) if job["ios"] else contextlib.nullcontext() as device:
@@ -431,6 +492,9 @@ def run_job(job, source, output, parent, cancelled, *, overrides=None, journal=N
                 with (pictures.capture(record.frame, installed_environment(), device=device, folder=paths.products)
                       if shown else contextlib.nullcontext()):
                     code, log = run_child(args, root, env, cancelled, **follow)
+            if warm:
+                # A build that was stopped half way is not kept.
+                warm.keep(root, files, code == 0 or bool(record and record.tests))
         result = root / RESULT
         if result.exists():
             try:

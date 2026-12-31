@@ -180,7 +180,7 @@ private var processStart: Double {
     #expect(unset.menu.items[1].title == "Add a Project…")
     for (name, page) in pages {
         for (suffix, size, look) in [("", CGSize(width: 1120, height: 740), NSAppearance.Name.aqua), ("-small", CGSize(width: 850, height: 590), .darkAqua)] {
-            let view = NSHostingView(rootView: Dashboard(cache: name.hasPrefix("empty") ? none : cache, store: name.hasPrefix("empty") ? empty : store, macs: PairedMacs(directory: peers), library: library, projects: name.hasPrefix("empty") ? noProjects : sent, reports: ["mini": try report(name == "mini-tester" ? "tester" : "admin")], page: page))
+            let view = NSHostingView(rootView: Dashboard(cache: name.hasPrefix("empty") ? none : cache, store: name.hasPrefix("empty") ? empty : store, macs: PairedMacs(directory: peers), library: name.hasPrefix("empty") ? VMImages(images: []) : library, projects: name.hasPrefix("empty") ? noProjects : sent, reports: ["mini": try report(name == "mini-tester" ? "tester" : "admin")], page: page))
             view.appearance = NSAppearance(named: look)
             view.frame = CGRect(origin: .zero, size: size)
             view.layoutSubtreeIfNeeded()
@@ -196,11 +196,37 @@ private var processStart: Double {
     }
 }
 
+/// A page taller than the window is centred in it, which cuts off its title.
+@Test @MainActor func tabsStayInTheWindow() async throws {
+    let _ = NSApplication.shared
+    let none = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let request = PageRequest()
+    let host = NSHostingController(rootView: Dashboard(cache: BuildCacheMonitor(statuses: [:], usage: .init()), store: RunStore(directory: none), macs: PairedMacs(directory: none),
+                                                       library: VMImages(images: []), projects: RemoteProjects(defaults: nil), request: request))
+    let window = NSWindow(contentViewController: host)
+    window.isReleasedWhenClosed = false
+    window.titlebarAppearsTransparent = true
+    window.styleMask.insert(.fullSizeContentView)
+    window.setContentSize(NSSize(width: 1120, height: 740))
+    func scrolls(_ view: NSView) -> [NSRect] { (view is NSScrollView ? [view.convert(view.bounds, to: nil)] : []) + view.subviews.flatMap(scrolls) }
+    for tab in [MacTab.projects, .tart, .cache] {
+        request.page = .here(tab)
+        try await Task.sleep(for: .milliseconds(300))
+        host.view.layoutSubtreeIfNeeded()
+        let places = scrolls(host.view)
+        #expect(places.count > 1 && places.allSatisfy { host.view.bounds.contains($0) }, "\(tab) \(places)")
+        guard let output = ProcessInfo.processInfo.environment["TESTRELAY_PAGES"] else { continue }
+        let rep = try #require(host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
+        host.view.cacheDisplay(in: host.view.bounds, to: rep)
+        try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(output)/window-\(tab).png"))
+    }
+}
+
 private func report(_ role: String) throws -> HostReport {
     let now = Date().timeIntervalSince1970
     let value: [String: Any] = [
         "role": role, "environments": ["mac", "tart"], "name": "ignored", "version": 1,
-        "options": ["jobs": 3, "mirror": true, "cache": false, "storageGB": 20, "wait": true],
+        "options": ["runs": 4, "jobs": 3, "mirror": true, "cache": false, "storageGB": 20, "wait": true],
         "machine": ["chip": "Apple M4", "model": "Mac16,10", "cores": 10, "memory": 17_179_869_184, "memoryFree": 1_200_000_000, "macOS": "27.3",
                     "xcode": "27.3", "disk": 494_000_000_000, "diskFree": 121_000_000_000, "load": 3.4, "started": now - 500_000, "build": ""],
         "active": [["state": "Testing", "engine": "mac", "yours": true]], "app": ["version": "0.3.3", "display": "computer", "login": "on"],

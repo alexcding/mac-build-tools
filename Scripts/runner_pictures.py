@@ -66,13 +66,13 @@ def capture(frame, env, *, device=None, folder=None):
     return every(1, step)
 
 
-def follow(peer, frame):
+def follow(peer, frame, run=None):
     """Brings the pictures of a run sent to another Mac here, while the app here shows it."""
     def step():
         if not watched(frame):
             return
         with wire.connect(peer) as sock:
-            wire.send(sock, action="picture", id=peer["id"], token=peer["token"])
+            wire.send(sock, action="picture", id=peer["id"], token=peer["token"], run=run)
             reply = wire.receive(sock)
             if "error" in reply:
                 # A host before 0.3.3 knows no pictures.
@@ -127,7 +127,7 @@ def store(data, frame):
 
 
 @contextlib.contextmanager
-def stream(peer, frame):
+def stream(peer, frame, run=None):
     """Brings every new picture of an app open on another Mac here, over one connection, while the app here shows it.
 
     What is clicked and typed on it goes back the same way, from a pipe beside the picture."""
@@ -135,7 +135,7 @@ def stream(peer, frame):
 
     def look():
         with wire.connect(peer) as sock:
-            wire.send(sock, action="watch", id=peer["id"], token=peer["token"])
+            wire.send(sock, action="watch", id=peer["id"], token=peer["token"], run=run)
             source, rest = None, b""
             try:
                 while not stop.is_set() and watched(frame):

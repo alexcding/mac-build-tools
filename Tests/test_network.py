@@ -169,8 +169,9 @@ class NetworkTests(unittest.TestCase):
         folder.start()
         self.addCleanup(folder.stop)
         for target, name, value in ((runner_options, "file", lambda: self.root / "options.json"),
-                                    (runner_options, "other_build", lambda: None),
-                                    (runner_options, "machine", lambda: dict(chip="Test", cores=8))):
+                                    (runner_options, "other_build", lambda *_: None),
+                                    (runner_options, "memory_free", lambda: 64 << 30),
+                                    (runner_options, "machine", lambda *_: dict(chip="Test", cores=8))):
             fixture = patch.object(target, name, value)
             fixture.start()
             self.addCleanup(fixture.stop)
@@ -339,15 +340,19 @@ class NetworkTests(unittest.TestCase):
         frame = self.root / "RUN.jpg"
         frame.write_bytes(b"picture")
 
-        def ask(token=peer["token"]):
+        def ask(token=peer["token"], run=None):
             with wire.connect(peer) as sock:
-                wire.send(sock, action="picture", id=peer["id"], token=token)
+                wire.send(sock, action="picture", id=peer["id"], token=token, run=run)
                 return wire.read(sock, network.response(sock)["size"])
-        self.host.frames = {"another": frame}
+        def put(key):
+            run = self.host.active[key + ":ONE"] = runner_host.Run(key, False)
+            run.frame = frame
+        put("another")
         self.assertEqual(ask(), b"")
         self.assertFalse(frame.with_suffix(".watch").exists())
-        self.host.frames = {peer["id"]: frame}
-        self.assertEqual(ask(), b"picture")
+        put(peer["id"])
+        self.assertEqual((ask(), ask(run="ONE"), ask(run="TWO")), (b"picture", b"picture", b""))
+        self.host.active.clear()
         self.assertTrue(frame.with_suffix(".watch").exists())
         with self.assertRaisesRegex(ValueError, "Access denied"):
             ask("wrong")
@@ -389,22 +394,84 @@ class NetworkTests(unittest.TestCase):
             self.host.command("share", "mac,tart")
         self.assertEqual((self.updates[-1]["engines"], self.updates[-1]["problem"]), (["mac"], "No template"))
 
-    def test_two_clients_run_serially(self):
+    def test_runs_go_side_by_side_up_to_the_limit(self):
         one, two = self.pair(), self.pair()
+        runner_options.change({"runs": 2})
         with concurrent.futures.ThreadPoolExecutor() as executor:
             try:
-                a = executor.submit(self.invoke, one)
-                self.assertTrue(self.entered.wait(4))
-                b = executor.submit(self.invoke, two)
-                self.wait_for(lambda: len(self.host.active) == 2)
-                self.assertEqual(self.started, 1)
-                with self.assertRaisesRegex(ValueError, "busy"):
-                    self.invoke(one)
+                # Two from one Mac, and a third that waits.
+                runs = [executor.submit(self.invoke, peer) for peer in (one, one)]
+                self.wait_for(lambda: self.started == 2)
+                runs.append(executor.submit(self.invoke, two))
+                self.wait_for(lambda: [run.state for run in self.host.active.values()].count("Queued") == 1)
+                self.assertEqual(next(client["state"] for client in self.updates[-1]["clients"] if client["id"] == one["id"]), "2 runs")
+                time.sleep(0.5)
+                self.assertEqual(self.started, 2)
+                # The limit can be raised while they run.
+                runner_options.change({"runs": 3})
+                self.wait_for(lambda: self.started == 3)
             finally:
                 self.gate.set()
-            self.assertEqual([a.result(), b.result()], [65, 65])
-        self.assertEqual(self.started, 2)
+            self.assertEqual([run.result() for run in runs], [65] * 3)
         self.assertEqual(list(self.host.sessions.iterdir()), [])
+
+    def test_whose_turn_it_is(self):
+        runner_options.change({"runs": 4})
+        def add(name, *needs, project="p", queued=True):
+            run = self.host.active[name] = runner_host.Run("a", False)
+            run.project, run.needs, run.queued = project, set(needs), queued
+            return run
+        ui, app, plain, vm, other = add("1", "screen"), add("2", "screen"), add("3"), add("4", "vm"), add("5", project="q")
+        # The first there goes first, and one that can't go yet holds up nothing.
+        self.assertIn("before it", self.host.turn(plain))
+        self.assertIsNone(self.host.turn(ui, 0))
+        self.assertIn("the screen", self.host.turn(app))
+        self.assertIn("memory", self.host.turn(plain, 5 << 30))
+        self.assertIsNone(self.host.turn(plain))
+        self.assertIsNone(self.host.turn(vm))
+        self.assertIsNone(self.host.turn(other))
+        self.assertIn("4 runs", self.host.turn(app))
+        # Runs of one project build in different folders, and the first is the one kept warm.
+        self.assertEqual([run.lane for run in (ui, plain, vm, other)], [0, 1, 2, 0])
+        self.assertEqual(self.host.build("p", 0), "p")
+        self.assertEqual(len(set(self.host.folders())), 4)
+        ui.running, ui.queued = False, False
+        self.assertIsNone(self.host.turn(app))
+        self.assertEqual(app.lane, 0)
+        # An open app takes nobody's place.
+        app.state, app.record = runner_host.OPEN, type("Record", (), dict(data={"phase": "Open"}))()
+        for run in (plain, vm, other):
+            run.running = False
+        runner_options.change({"runs": 1})
+        self.assertIsNone(self.host.turn(plain, 0))
+        self.host.check_open(plain)
+        with self.assertRaisesRegex(ValueError, "needs the screen"):
+            self.host.check_open(ui)
+        self.host.active.clear()
+
+    def test_ui_tests_are_told_from_the_scheme_and_plan(self):
+        def target(name, kind):
+            return f'X = {{ isa = PBXNativeTarget; name = {name}; productType = "com.apple.product-type.{kind}"; }};'
+        project = target("AppTests", "bundle.unit-test") + target("AppUITests", "bundle.ui-testing")
+        def scheme(*names, plan=None):
+            plans = f'<TestPlans><TestPlanReference reference="container:{plan}.xctestplan" default="YES"/></TestPlans>' if plan else ""
+            return ("<Scheme><TestAction>" + plans + "<Testables>" + "".join(
+                f'<TestableReference skipped="{skipped}"><BuildableReference BlueprintName="{name}"/></TestableReference>' for name, skipped in names)
+                + "</Testables></TestAction></Scheme>").encode()
+        def plan(*names):
+            return network.json.dumps({"testTargets": [{"target": {"name": name}, "enabled": on} for name, on in names]}).encode()
+        folder = "Demo.xcodeproj/xcshareddata/xcschemes/Demo.xcscheme"
+        def asks(files, **job):
+            return jobs.uses_screen(dict(MAC, **job), archive({"Demo.xcodeproj/project.pbxproj": project.encode(), **files}))
+        self.assertFalse(asks({folder: scheme(("AppTests", "NO"), ("AppUITests", "YES"))}))
+        self.assertTrue(asks({folder: scheme(("AppTests", "NO"), ("AppUITests", "NO"))}))
+        plans = {folder: scheme(plan="Unit"), "Unit.xctestplan": plan(("AppTests", True), ("AppUITests", False)), "All.xctestplan": plan(("AppUITests", True))}
+        self.assertFalse(asks(plans))
+        self.assertTrue(asks(plans, plan="All"))
+        self.assertTrue(asks({}))
+        self.assertTrue(asks({folder: b"<not xml"}))
+        self.assertFalse(jobs.uses_screen(MAC, archive({"Demo.xcodeproj/project.pbxproj": target("AppTests", "bundle.unit-test").encode()})))
+        self.assertFalse(asks({}, ios="iPhone 17"))
 
     def test_disconnect_cleans_up(self):
         peer = self.pair()
@@ -422,8 +489,12 @@ class NetworkTests(unittest.TestCase):
             f = executor.submit(self.invoke, peer)
             self.assertTrue(self.entered.wait(4))
             self.host.command("revoke", peer["id"])
+            # A run that ends after that leaves nothing either.
+            (self.host.kept.place(peer["id"], "one") / "data").write_text("x")
             with self.assertRaisesRegex(ValueError, "Cancel"):
                 f.result(timeout=4)
+        self.wait_for(lambda: not self.host.active)
+        self.assertFalse((self.host.kept.folder / peer["id"]).exists())
         self.assertFalse(self.host.active)
         self.assertEqual(list(self.host.sessions.iterdir()), [])
 

@@ -13,7 +13,12 @@ import time
 import runner_wire as wire
 
 # name: (default, lowest, highest) for a number, or a plain default for a switch.
-OPTIONS = {"jobs": (2, 1, 32), "mirror": True, "cache": True, "storageGB": (20, 1, 500), "wait": True}
+# What fits this Mac until someone chooses: a run for each 8 GB of memory, and half of the cores for its builds.
+try:
+    ROOM = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") >> 30
+except (OSError, ValueError):
+    ROOM = 8
+OPTIONS = {"runs": (min(max(ROOM // 8, 1), 4), 1, 8), "jobs": (min(max((os.cpu_count() or 2) // 2, 2), 8), 1, 32), "mirror": True, "cache": True, "storageGB": (20, 1, 500), "wait": True}
 # What each role may do here. The host checks it on every request, and only its own user can give one.
 ROLES = {"viewer": {"view"}, "tester": {"view", "test"}, "admin": {"view", "test", "manage"}}
 DEFAULT_ROLE = "tester"
@@ -101,10 +106,18 @@ def tool(*args):
     return ""
 
 
-def other_build():
-    """The name of a build running on this Mac. Ask only while no test of ours is running."""
-    names = {line.rsplit("/", 1)[-1] for line in tool("/bin/ps", "-axo", "comm=").splitlines()}
-    return next((name for name in BUILDS if name in names), None)
+def other_build(ours=()):
+    """The name of a build running on this Mac. ours are the folders of the runs that are not another's."""
+    found = {}
+    for line in tool("/bin/ps", "-axo", "pid=,comm=").splitlines():
+        pid, _, path = line.strip().partition(" ")
+        if (name := path.rsplit("/", 1)[-1]) in BUILDS:
+            found[pid] = name
+    for name in BUILDS:
+        for pid in (pid for pid, value in found.items() if value == name):
+            if not ours or not any(folder in tool("/bin/ps", "-wwo", "args=", "-p", pid) for folder in ours):
+                return name
+    return None
 
 
 @functools.lru_cache(maxsize=1)
@@ -114,19 +127,22 @@ def xcode_version(_when):
     return lines[0].replace("Xcode ", "") if lines else ""
 
 
-def machine():
-    chip, model, cores, memory = (tool("/usr/sbin/sysctl", "-n", key) for key in
-                                  ("machdep.cpu.brand_string", "hw.model", "hw.ncpu", "hw.memsize"))
+def memory_free():
     pages = {name: int(count) for name, count in re.findall(r"^Pages (.+?): +(\d+)\.", tool("/usr/bin/vm_stat"), re.M)}
     size = re.search(r"page size of (\d+)", tool("/usr/bin/vm_stat"))
-    spare = sum(pages.get(name, 0) for name in ("free", "inactive", "speculative", "purgeable")) * int(size[1] if size else 16384)
+    return sum(pages.get(name, 0) for name in ("free", "inactive", "speculative", "purgeable")) * int(size[1] if size else 16384)
+
+
+def machine(ours=()):
+    chip, model, cores, memory = (tool("/usr/sbin/sysctl", "-n", key) for key in
+                                  ("machdep.cpu.brand_string", "hw.model", "hw.ncpu", "hw.memsize"))
     boot = re.search(r"sec = (\d+)", tool("/usr/sbin/sysctl", "-n", "kern.boottime"))
     disk = shutil.disk_usage(Path.home())
     xcode = xcode_version(int(time.time()) // 600)
-    return dict(chip=chip, model=model, cores=int(cores or 0), memory=int(memory or 0), memoryFree=spare,
+    return dict(chip=chip, model=model, cores=int(cores or 0), memory=int(memory or 0), memoryFree=memory_free(),
                 macOS=platform.mac_ver()[0], xcode=xcode,
                 diskFree=disk.free, disk=disk.total, load=round(os.getloadavg()[0], 2),
-                started=int(boot[1]) if boot else 0, build=other_build() or "")
+                started=int(boot[1]) if boot else 0, build=other_build(ours) or "")
 
 
 def images():
@@ -158,8 +174,8 @@ def recent(client, limit=8):
     return sorted(runs, key=lambda run: run["started"], reverse=True)[:limit]
 
 
-def wait_for_builds(cancelled, record=None, limit=WAIT_LIMIT):
-    if not (name := other_build()):
+def wait_for_builds(cancelled, record=None, limit=WAIT_LIMIT, ours=tuple):
+    if not (name := other_build(ours())):
         return
     deadline = time.monotonic() + limit
     while name:
@@ -171,7 +187,7 @@ def wait_for_builds(cancelled, record=None, limit=WAIT_LIMIT):
             if cancelled():
                 raise InterruptedError("Run cancelled.")
             time.sleep(0.2)
-        name = other_build()
+        name = other_build(ours())
         if name and time.monotonic() >= deadline:
             raise ValueError("The other Mac is still busy with another build. Try again later.")
     if record:

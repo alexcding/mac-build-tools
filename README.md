@@ -83,6 +83,17 @@ worktree. Choose it and Xcode's Run does the same and builds nothing on your Mac
 allowed for Mac Build Tools, and Accessibility for clicking and typing. Only the app's own windows are sent, and input goes
 to that app alone. Mac apps only.
 
+### Coding agents
+
+Select a paired Mac, choose **Options** and turn on **Send agents’ work here**. When Claude Code or Codex is about to run a full Xcode
+test suite, UI tests or a Mac app it built, it is told to use that Mac instead. Builds, `swift test` and a few named unit tests stay on
+this Mac, and so does everything you start yourself. A test behind `make` or a script is found too, if its commands can be read there.
+
+The switch adds one hook to `~/.claude/settings.json` and `~/.codex/hooks.json`, and a short skill named `mac-build-tools` for each. Turning
+it off removes only those. Restart sessions that are already open. Codex asks you to trust the hook first. iPhone apps can be tested there but not opened yet.
+
+`mbt agents --host mini` and `mbt agents --off` do the same. To let an agent run something here once, tell it to put `MBT_LOCAL=1` before the command.
+
 ### Test environments
 
 Any Mac can send work, accept it, or both. Select **This Mac** and turn on **Accept work** to let your paired Macs build, run
@@ -91,7 +102,7 @@ and test here. Turning it off stops what they have running.
 To send every plain `mbt test` to a paired Mac, select it, choose **Options** and turn on **Run my tests here**. Turn it off and
 the same command runs on this Mac. `--host NAME` and `--local` choose for one run. The Xcode project never changes.
 
-**Accept work in this VM**, under **Tart VM**, runs their tests in a new VM instead. Both can be on, with the same pairings and one test at a time. iOS tests run on
+**Accept work in this VM**, under **Tart VM**, runs their tests in a new VM instead. Both can be on, with the same pairings. iOS tests run on
 either, on a simulator made for the test. macOS tests use the VM too when both are on, unless the sender adds `--environment mac`.
 The last one you turned on is also the default for `mbt test` jobs started on this Mac.
 
@@ -206,7 +217,7 @@ secrets before sending it. Results go to
 
 ## What gets cleaned up
 
-Each host runs one job at a time. Other clients queue. Every job gets a
+Each host runs as many jobs at once as **Runs at once** says: one for each 8 GB of memory, up to 4, unless you change it. Others queue. Every job gets a
 temporary project copy, home directory, DerivedData and package caches.
 On **This Mac** an iOS test gets a simulator made for it, which is deleted when the test
 ends, fails or is stopped. Your own simulators are never used, erased or changed.

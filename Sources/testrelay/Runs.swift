@@ -164,6 +164,10 @@ final class PairedMacs: ObservableObject {
     @Published private(set) var nearby: Set<String>?
     /// Where `mbt test` goes when it names no Mac. Nil is this Mac.
     @Published private(set) var chosen: String?
+    /// Where Claude and Codex send full tests and Mac apps. Nil is this Mac.
+    @Published private(set) var agents: String?
+    @Published private(set) var agentsProblem = ""
+    @Published private(set) var settingAgents = false
     let directory: URL
     private var choice: URL { directory.deletingLastPathComponent().appendingPathComponent("default-server") }
     private var searched = Date.distantPast
@@ -185,6 +189,23 @@ final class PairedMacs: ObservableObject {
         let name = (try? String(contentsOf: choice, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
         let now = name.flatMap { name in next.contains { $0.id == name } ? name : nil }
         if now != chosen { chosen = now }
+        let set = (try? String(contentsOf: directory.deletingLastPathComponent().appendingPathComponent("agents-host"), encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let helped = set.flatMap { name in next.contains { $0.id == name } ? name : nil }
+        if helped != agents { agents = helped }
+    }
+
+    /// Adds or takes away the hook and skill in Claude's and Codex's own settings.
+    func sendAgents(_ name: String?) {
+        guard !settingAgents else { return }
+        settingAgents = true
+        agentsProblem = ""
+        Task {
+            let failure = await Task.detached { PairSheet.run(["agents"] + (name.map { ["--host", $0] } ?? ["--off"])) }.value
+            settingAgents = false
+            agentsProblem = failure?.replacingOccurrences(of: "Mac Build Tools runner failed. ", with: "") ?? ""
+            reload()
+        }
     }
 
     func choose(_ name: String?) {

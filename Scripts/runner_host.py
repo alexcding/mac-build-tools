@@ -15,7 +15,6 @@ import tarfile
 import tempfile
 import threading
 import time
-from functools import partial
 
 import runner_jobs as jobs
 import runner_locations as locations
@@ -31,17 +30,35 @@ OPEN_LIMIT = 8 * 3600
 OPEN = "Running an app"
 
 
+# A project sent and waiting for its turn, for as long as a few long runs before it take.
+QUEUE_LIMIT = 3 * 3600
+MOST = 16
+# What one more build may take of this Mac's memory. The first never waits for it.
+NEEDS = 3 << 30
+
+
+class Run:
+    """One job here. Several from the same Mac can be here at once, each with a folder of its own."""
+    def __init__(self, key, opens):
+        self.key, self.opens = key, opens
+        self.state, self.stop, self.engine = "Receiving", threading.Event(), None
+        self.frame, self.record, self.folder = None, None, None
+        # The screen or the VM, which only one run can have at a time.
+        self.needs, self.queued, self.running, self.started = set(), False, False, 0
+        self.project, self.lane = None, 0
+
+
 class Progress:
     """Tells a sender that asked how its test is going. Older senders expect one reply at the end."""
     def __init__(self, sock, wanted):
         self.sock, self.wanted = sock, wanted
-        self.record, self.sent, self.last = None, None, 0
+        self.record, self.sent, self.last, self.waits = None, None, 0, ""
 
     def tick(self):
         now = time.monotonic()
         if not self.wanted or now - self.last < 1:
             return
-        update = self.record.progress() if self.record else dict(phase="Queued", now="", tests=[])
+        update = self.record.progress() if self.record else dict(phase="Queued", now=self.waits, tests=[])
         # An unchanged one now and then tells the sender this Mac is still there.
         if update != self.sent or now - self.last >= 15:
             wire.send(self.sock, progress=update)
@@ -58,31 +75,27 @@ class Host:
         self.sessions = settings.get("sessions", folder / "Sessions.noindex")
         if "sessions" not in settings:
             wire.prepare(self.sessions)
-        journal = folder / "pending-folders.json"
-        locations.cleanup(journal)
+        for journal in folder.glob("pending-folders*.json"):
+            locations.cleanup(journal)
         self.engines = {"tart" if tart else "mac"}
         self.recorded = run is None
         self.name, self.emit = name, emit
         if tart:
             jobs.guest_image(False)
-        self.run = run or partial(jobs.run_job, journal=journal)
+        self.run = run or jobs.run_job
         self.overrides = settings
-        self.kept = mirror.Kept(folder / "Kept.noindex")
         # What the app says about itself: its version, sleep setting and whether it opens at login.
         self.app = {}
         self.tls, self.pin = wire.server_identity(folder)
         self.invite = None
         self.mutex = threading.RLock()
+        self.kept = mirror.Kept(folder / "Kept.noindex", self.mutex)
         self.stop = threading.Event()
         self.clients = wire.load(folder / "clients.json")
+        # Each run by the name its sender gave it, in the order they came.
         self.active = {}
-        # The picture of each client's own running test.
-        self.frames = {}
-        # The run each client has here, which passes on what it clicks and types.
-        self.records = {}
-        # Each of four clients may have a run, its pictures and a question open at once.
-        self.slots = threading.BoundedSemaphore(12)
-        self.execution = threading.Lock()
+        # Every run may have its pictures open beside it, with some left for questions.
+        self.slots = threading.BoundedSemaphore(3 * MOST)
         self.workers = set()
         port = wire.load(folder / "port.json").get("port", 0)
         self.listener = socket.create_server((address, port), backlog=8)
@@ -97,10 +110,24 @@ class Host:
 
     def publish(self, **extra):
         with self.mutex:
-            clients = [{"id": key, "name": item["name"], "state": self.active.get(key, ("Ready",))[0],
+            clients = [{"id": key, "name": item["name"], "state": self.doing(key),
                         "role": options.role(item)}
                        for key, item in self.clients.items()]
             self.emit(dict(port=self.port, pin=self.pin, clients=clients, engines=sorted(self.engines), **extra))
+
+    def of(self, key):
+        return [run for run in self.active.values() if run.key == key]
+
+    def doing(self, key):
+        runs = self.of(key)
+        return "Ready" if not runs else runs[0].state if len(runs) == 1 else f"{len(runs)} runs"
+
+    def shown(self, key, request):
+        """The asker's run that it names, or its only one. A Mac before 0.3.4 names none."""
+        if isinstance(name := request.get("run"), str):
+            return self.active.get(f"{key}:{name}")
+        runs = self.of(key)
+        return next((run for run in reversed(runs) if run.frame), runs[-1] if runs else None)
 
     def share(self, engines):
         """Change what is on without dropping pairings. A test on an engine turned off is stopped."""
@@ -117,9 +144,9 @@ class Host:
         with self.mutex:
             # With nothing left to share, keep what was on.
             self.engines = engines or self.engines
-            for _, stop, engine in self.active.values():
-                if engine and engine not in self.engines:
-                    stop.set()
+            for run in self.active.values():
+                if run.engine and run.engine not in self.engines:
+                    run.stop.set()
             self.publish(**problem)
         return problem.get("problem")
 
@@ -159,12 +186,12 @@ class Host:
                     wire.save(self.folder / "clients.json", clients)
                     self.clients = clients
                     options.log(self.folder, "This Mac", f"{clients[client]['name']} is now {name}")
-                    if client in self.active and "test" not in options.ROLES[name]:
-                        self.active[client][1].set()
+                    for run in self.of(client) if "test" not in options.ROLES[name] else ():
+                        run.stop.set()
                 self.publish()
             elif action in ("revoke", "cancel"):
-                if key in self.active:
-                    self.active[key][1].set()
+                for run in self.of(key):
+                    run.stop.set()
                 if action == "revoke":
                     if gone := self.clients.pop(key, None):
                         options.log(self.folder, "This Mac", f"Removed {gone['name']}")
@@ -265,7 +292,7 @@ class Host:
         """The last picture of the asker's own test. Asking is what keeps them being taken."""
         with self.mutex:
             key, _ = self.authorize(request, "test")
-            frame = self.frames.get(key)
+            frame = getattr(self.shown(key, request), "frame", None)
         data = b""
         if frame:
             frame.with_suffix(".watch").touch(mode=0o600)
@@ -287,9 +314,9 @@ class Host:
                 events = wire.receive(sock).get("input") if ready else None
                 with self.mutex:
                     key, _ = self.authorize(request, "test")
-                    if key not in self.active:
+                    if not (run := self.shown(key, request)):
                         return
-                    frame, put = self.frames.get(key), getattr(self.records.get(key), "input", None)
+                    frame, put = run.frame, getattr(run.record, "input", None)
                 if ready and not (isinstance(events, list) and len(events) <= 64 and all(isinstance(event, dict) for event in events)):
                     raise ValueError("Invalid input.")
                 if events and put:
@@ -317,17 +344,10 @@ class Host:
                 used([dict(kind="release")])
 
     def clear(self):
-        # A run reads and writes the kept folders for as long as it holds this.
-        if not self.execution.acquire(False):
-            raise ValueError("A test is running. Clear the storage when it ends.")
-        try:
-            with self.mutex:
-                # One sending its project works on its copy without holding that.
-                if self.active:
-                    raise ValueError("A test is running. Clear the storage when it ends.")
-                self.kept.clear()
-        finally:
-            self.execution.release()
+        with self.mutex:
+            if self.active:
+                raise ValueError("A test is running. Clear the storage when it ends.")
+            self.kept.clear()
 
     def manage(self, sock, request):
         """Report this Mac, and for an admin change it first. A change names only what it changes."""
@@ -369,9 +389,9 @@ class Host:
         with self.mutex:
             role = options.role(self.clients.get(key, {}))
             # Another Mac's test is counted, and not named.
-            active = [dict(state=state, engine=engine, yours=owner == key) for owner, (state, _, engine) in self.active.items()]
+            active = [dict(state=run.state, engine=run.engine, yours=run.key == key) for run in self.active.values()]
             engines, app = sorted(self.engines), dict(self.app)
-        answer = dict(role=role, options=options.read(), environments=engines, app=app, active=active, machine=options.machine(),
+        answer = dict(role=role, options=options.read(), environments=engines, app=app, active=active, machine=options.machine(self.folders()),
                       images=options.images(), storage=self.kept.usage(), runs=options.recent(key), name=self.name)
         if role == "admin":
             answer["changes"] = options.changes(self.folder)
@@ -379,41 +399,87 @@ class Host:
 
     @contextlib.contextmanager
     def reserve(self, request):
-        stop = threading.Event()
         with self.mutex:
             key, _ = self.authorize(request, "test")
-            if key in self.active or len(self.active) >= 4:
-                raise ValueError("Runner busy. Each client can submit one job at a time.")
-            self.active[key] = ("Receiving", stop, None)
+            opens, name = request.get("action") == "run", request.get("run")
+            if opens and any(run.opens for run in self.of(key)):
+                # The sender asks again for a while, as one being replaced may still be closing.
+                raise ValueError("Runner busy. An app from your Mac is open there. Close it in Mac Build Tools on your Mac, then try again.")
+            if len(self.active) >= MOST:
+                raise ValueError(f"Runner busy. {MOST} runs are there already.")
+            name = f"{key}:{name if isinstance(name, str) and name.isprintable() and len(name) <= 64 else secrets.token_hex(12)}"
+            if name in self.active:
+                raise ValueError("Invalid test request.")
+            run = self.active[name] = Run(key, opens)
             self.publish()
         try:
-            yield key, lambda: stop.is_set() or self.stop.is_set()
+            yield run, lambda: run.stop.is_set() or self.stop.is_set()
         finally:
             with self.mutex:
-                self.active.pop(key, None)
-                self.frames.pop(key, None)
-                self.records.pop(key, None)
+                self.active.pop(name, None)
+                if key not in self.clients and not self.of(key):
+                    # Removed while it ran, so what it kept since goes too.
+                    self.kept.clear(key)
                 self.publish()
 
-    def check_open(self, key):
-        """An app stays open for hours, so nothing waits behind another client's."""
+    def check_open(self, run):
+        """An app stays open for hours, so nothing that needs the screen waits behind one."""
         with self.mutex:
-            if any(state == OPEN for owner, (state, _, _) in self.active.items() if owner != key):
-                raise ValueError("Another Mac has an app open there. Try again when it is closed.")
+            other = next((other for other in self.active.values() if other is not run and other.state == OPEN), None)
+            if other and "screen" in run.needs:
+                raise ValueError("An app from your Mac is open there, and this needs the screen to itself. Close the app, then try again."
+                                 if other.key == run.key else "Another Mac has an app open there. Try again when it is closed.")
 
-    def stage(self, key, status):
+    def folders(self):
+        """The names of the folders that runs build in now."""
         with self.mutex:
-            self.active[key] = (status, *self.active[key][1:])
+            return [f"mc-{self.build(run.project, run.lane)}." for run in self.active.values() if run.running and run.project]
+
+    @staticmethod
+    def build(project, lane):
+        """The project keeps one build path, and another for each run of it at the same time."""
+        return wire.digest(f"{project}/{lane}".encode())[:32] if lane else project
+
+    def turn(self, run, free=None):
+        """Start this run if there is room, or say what it waits for. They go in the order they came."""
+        limit = options.read()["runs"]
+        with self.mutex:
+            going = [other for other in self.active.values() if other.running]
+            # An app that is open builds nothing, and can stay open for hours. Nothing waits for it to close.
+            busy = [other for other in going if not (other.state == OPEN and other.record and other.record.data["phase"] == "Open")]
+            if len(busy) >= limit:
+                return f"{len(busy)} runs are going there" if limit > 1 else "Another run is going there"
+            held = set().union(*(other.needs for other in going))
+            if run.needs & held:
+                return "Another run is using the " + ("VM" if "vm" in run.needs else "screen")
+            for other in self.active.values():
+                if other is run:
+                    break
+                if other.queued and not other.needs & held:
+                    return "Another run is before it"
+            if busy:
+                # A build that just began has not taken its memory yet.
+                young = sum(time.monotonic() - other.started < 60 for other in busy)
+                if (options.memory_free() if free is None else free) < NEEDS * (1 + young):
+                    return "Too little memory is free there"
+            taken = {other.lane for other in going if other.project == run.project}
+            run.lane = next(lane for lane in range(MOST) if lane not in taken)
+            run.queued, run.running, run.started = False, True, time.monotonic()
+            return None
+
+    def stage(self, run, status):
+        with self.mutex:
+            run.state = status
             self.publish()
 
-    def receive(self, sock, request, key, source, stopped, folder):
+    def receive(self, sock, request, source, stopped, folder):
         """The whole project, or with a copy here only what differs from it."""
         listed = request.get("index")
         if folder is None:
             wire.copy_in(sock, source, request["size"], stopped)
             return
-        copy = mirror.Mirror(folder)
-        with tempfile.TemporaryFile(dir=self.sessions) as names, tempfile.TemporaryFile(dir=self.sessions) as fresh:
+        with (mirror.Mirror(folder, self.mutex) as copy, tempfile.TemporaryFile(dir=self.sessions) as names,
+              tempfile.TemporaryFile(dir=self.sessions) as fresh):
             wire.copy_in(sock, names, listed, stopped)
             names.seek(0)
             wanted = mirror.unpacked(names.read())
@@ -434,29 +500,34 @@ class Host:
             wire.copy_in(sock, fresh, size, stopped)
             copy.merge(wanted, missing, fresh, source, jobs.MAX_PROJECT)
 
-    def execute(self, key, engine, job, source, output, cancelled, progress, settings, folder, project, opens=False):
+    def execute(self, run, job, source, output, cancelled, progress, settings, folder):
         if not self.recorded:
             return self.run(job, source, output, self.sessions, cancelled)
+        engine, project = run.engine, self.build(run.project, run.lane)
         with self.mutex:
-            name = self.clients.get(key, {}).get("name", "Paired Mac")
-        with records.track(job, self.sessions, engine=engine, client=(key, name), opens=opens) as record:
+            name = self.clients.get(run.key, {}).get("name", "Paired Mac")
+            going = sum(other.running for other in self.active.values())
+        with records.track(job, self.sessions, engine=engine, client=(run.key, name), opens=run.opens) as record:
             progress.record = record
             with self.mutex:
-                self.frames[key] = record.frame
-                self.records[key] = record
+                run.frame, run.record = record.frame, record
             if settings["wait"]:
-                options.wait_for_builds(cancelled, record)
+                options.wait_for_builds(cancelled, record, ours=self.folders)
             code, log = self.run(job, source, output, self.sessions, cancelled, record=record,
                                  tart=engine == "tart", overrides={} if engine == "tart" else self.overrides,
-                                 count=min(settings["jobs"], os.cpu_count() or 2), key=project,
-                                 kept=folder if settings["cache"] and engine == "mac" else None, **({"opens": True} if opens else {}))
+                                 # Builds beside each other share the cores.
+                                 count=max(1, min(settings["jobs"], os.cpu_count() or 2) // going), key=project,
+                                 journal=self.folder / f"pending-folders-{project}.json",
+                                 kept=folder if settings["cache"] and engine == "mac" else None,
+                                 warm=folder / f"Warm-{run.lane}.noindex" if settings["cache"] and engine == "mac" else None,
+                                 **({"opens": True} if run.opens else {}))
             record.finish(code)
             return code, log
 
     def submit(self, sock, request):
-        with self.reserve(request) as (key, stopped):
+        with self.reserve(request) as (run, stopped):
             size, job = request.get("size"), request.get("job")
-            only, opens = (request.get("action") == name for name in ("mirror", "run"))
+            key, only, opens = run.key, request.get("action") == "mirror", run.opens
             if (request.get("action") not in ("test", "mirror", "run") or type(size) is not int or not 0 < size <= jobs.MAX_PROJECT):
                 raise ValueError("Invalid test request.")
             settings, listed = options.read(), request.get("index")
@@ -470,24 +541,30 @@ class Host:
             if not only:
                 with self.mutex:
                     engine = self.choose(dict(request, engine="mac") if opens else request)
-                    self.active[key] = (*self.active[key][:2], engine)
+                    run.engine, run.needs = engine, {"vm"} if engine == "tart" else {"screen"} if opens else set()
                 if opens and not pictures.allowed():
                     raise ValueError("The other Mac cannot show the app’s window yet. There, open This Mac in Mac Build Tools "
                                      "and choose Allow Screen Recording.")
             if not only:
-                self.check_open(key)
-            # The project keeps one build path, which no other client's project shares.
+                self.check_open(run)
+            # No other client's project shares it.
             project = wire.digest(f"{key}/{repository}".encode())[:32]
             keeps = mirrored or (settings["cache"] and engine == "mac")
-            folder = self.kept.place(key, repository) if keeps else None
+            with self.mutex:
+                folder = self.kept.place(key, repository) if keeps else None
+                run.folder, run.project = folder, project
             with tempfile.TemporaryFile(dir=self.sessions) as source, tempfile.TemporaryFile(dir=self.sessions) as output:
                 wire.send(sock, ready=True, engine=engine, **({"mirror": True} if mirrored else {}))
-                self.receive(sock, request, key, source, stopped, folder if mirrored else None)
+                self.receive(sock, request, source, stopped, folder if mirrored else None)
                 if only:
                     wire.send(sock, mirrored=True)
                     return
-                self.stage(key, "Queued")
-                deadline = time.monotonic() + 2400
+                if engine == "mac" and not opens and self.recorded:
+                    with self.mutex:
+                        run.needs = {"screen"} if jobs.uses_screen(job, source) else set()
+                run.queued = True
+                self.stage(run, "Queued")
+                deadline = time.monotonic() + QUEUE_LIMIT
                 progress = Progress(sock, request.get("progress") is True)
 
                 def cancelled():
@@ -496,25 +573,28 @@ class Host:
                     return (stopped() or time.monotonic() >= deadline or sock.pending() > 0
                             or bool(select.select([sock], [], [], 0)[0]))
 
-                while not self.execution.acquire(timeout=0.2):
+                while waits := self.turn(run):
+                    progress.waits = waits
                     if cancelled():
                         raise InterruptedError("Queue cancelled.")
-                    self.check_open(key)
+                    self.check_open(run)
+                    time.sleep(0.2)
                 try:
                     if cancelled():
                         raise InterruptedError("Cancelled.")
-                    self.stage(key, OPEN if opens else "Testing")
+                    self.stage(run, OPEN if opens else "Testing")
                     # Waiting here has its own limit, and is not taken from the test's time.
                     deadline = time.monotonic() + (OPEN_LIMIT if opens else 2400) + (options.WAIT_LIMIT if settings["wait"] else 0)
-                    code, log = self.execute(key, engine, job, source, output, cancelled, progress, settings, folder, project, opens)
+                    code, log = self.execute(run, job, source, output, cancelled, progress, settings, folder)
                 finally:
+                    with self.mutex:
+                        run.running = False
                     if folder:
-                        with self.mutex:
-                            self.kept.prune(settings["storageGB"] << 30, using=self.active.keys() - {key})
-                    self.execution.release()
+                        self.kept.prune(settings["storageGB"] << 30, using=lambda: [other.folder for other in self.active.values()
+                                                                                   if other is not run and other.folder])
                 if cancelled():
                     raise InterruptedError("Cancelled.")
-                self.stage(key, "Returning results")
+                self.stage(run, "Returning results")
                 # A pass is confirmed by its result bundle, so one without it had a bundle too large to send.
                 wire.send(sock, code=code, log=len(log), result=output.tell(), large=code == 0 and not output.tell())
                 sock.sendall(log)

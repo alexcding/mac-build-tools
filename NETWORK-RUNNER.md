@@ -8,7 +8,7 @@ VM image, SSH server, or separate account is required.
 
 On the host, select **This Mac** and turn on **Accept work**. To use a VM, turn on **Accept work in this VM** under **Tart VM**.
 Both can be on. They share pairings, so review clients before turning on **This Mac**.
-Tests run one at a time. Turning one off stops its running test.
+Turning one off stops its running tests.
 
 | Test sent | Where it runs |
 | --- | --- |
@@ -127,7 +127,7 @@ From Terminal:
 
 ```sh
 mbt options --host mini
-mbt options --host mini jobs=4 cache=on
+mbt options --host mini runs=4 jobs=4 cache=on
 mbt options --host mini --json
 mbt options --host mini --clear
 mbt options jobs=4
@@ -135,16 +135,41 @@ mbt options jobs=4
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `jobs` | 2 | Xcode build jobs, up to the Mac's cores |
+| `runs` | 1 for each 8 GB of memory, up to 4 | Runs at the same time, 1 to 8. Others queue |
+| `jobs` | half the cores, 2 to 8 | Files Xcode compiles at once, up to the Mac's cores. Builds beside each other share them |
 | `mirror` | on | Keep a copy of each project, so a run sends only changed files |
-| `cache` | on | Keep Xcode's compilation cache between runs on **This Mac** |
-| `storageGB` | 20 | Limit for both. The project used longest ago is removed first |
+| `cache` | on | Keep build folders, packages and Xcode's compilation cache between runs on **This Mac** |
+| `storageGB` | 20 | Limit for both. What was used longest ago is removed first |
 | `wait` | on | Start a test when no other Xcode build or CI job is running, for up to 20 minutes |
 | `tart` | | Turn **Tart VM** on or off. Only with `--host` |
 | `display` | | `system`, `computer`, `display` or `dim`. Only with `--host` |
 
 `wait` looks before a test starts. A build that begins later runs beside it. It knows `xcodebuild` and the job
 processes of GitHub Actions, GitLab and Buildkite runners.
+
+## Runs at the same time
+
+Every run has its own source, build folders, home folder and simulator, so several runs of one project, or of different
+worktrees, do not touch each other's files. These take turns:
+
+- Mac UI tests and open Mac apps, which need the screen, mouse and keyboard. The host reads the scheme and test plan to
+  tell, and when it can't tell, the run takes its turn.
+- Runs in a Tart VM.
+- Any run after the first, while too little memory is free for one more build.
+
+UI tests are refused while an app is open there, since it could stay open for hours. Mac unit tests run beside it.
+Runs still share the host's user account, so preferences (`UserDefaults`), the pasteboard and network ports are not separate.
+A test that depends on those can disturb another run. Use a Tart VM for it, or set `runs=1`.
+
+## What makes the next run faster
+
+After a build that worked, the host keeps its build folders and packages, and gives them to the next run of that repository.
+Only files that differ are replaced, so Xcode, Cargo and other tools build only what changed. Files that Git ignores,
+such as a script's own build output, stay with them. The home folder is always new.
+
+Runs at the same time each keep folders of their own. A run that has none yet starts with an APFS clone of the packages
+already downloaded. The folders are dropped after two failed builds in a row, when a build is stopped half way, when Xcode
+changes, and when less than 15 GB of disk is left. Use `mbt options --host mini --clear` to start afresh.
 
 ## Copies of projects
 
@@ -155,7 +180,7 @@ brings it up to date on its own. To do that before a test, for example when a to
 mbt mirror --host mini
 ```
 
-The host still unpacks each run into a new folder and deletes that folder afterwards. The copy and compiled code
+The copy and what builds leave behind
 stay in `Host/Kept.noindex`, which only the host's user can read, until they are cleared, exceed the limit or the Mac is revoked.
 Turn `mirror` and `cache` off to keep nothing. Other paired Macs never use your copy or cache.
 
@@ -217,12 +242,11 @@ retrying. If a job directory was replaced, cleanup stops for inspection.
 
 ## What gets discarded
 
-- Only one test runs at a time, with two Xcode build jobs unless `jobs` says otherwise, and parallel testing
-  disabled. Up to four clients can have one request each, including queued
-  requests. A run can spend 30 minutes testing within a 40-minute queue and
-  execution window.
+- As many runs go at a time as `runs` says, compiling as many files as `jobs` says, with Xcode's parallel testing
+  disabled. Up to 16 can be there, queued ones included. A run waits up to 3 hours for its turn, and can
+  then spend 30 minutes testing.
 - Every job gets its own project, temporary HOME, temporary files, DerivedData,
-  Swift package checkouts, package cache, module caches and test results.
+  Swift package checkouts, package cache, module caches and test results. What `cache` keeps moves into the next run.
   Xcode and the installed SDKs and runtime images remain in place.
 - An iOS test on the host itself gets a new simulator, with no clones, and it is
   deleted when the test ends, fails or is stopped. One left by a crash is deleted
