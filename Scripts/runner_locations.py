@@ -115,12 +115,13 @@ def cleanup(journal):
 
 
 @contextlib.contextmanager
-def session(parent, overrides, journal):
+def session(parent, overrides, journal, key=None):
     # A single execution slot holds the journal until every volume is clean.
     cleanup(journal)
     roots = {}
     records = []
-    name = "mc-" + uuid.uuid4().hex + ".noindex"
+    # The same path each time for the same project lets Xcode reuse what it compiled. Runs never overlap.
+    name = "mc-" + (key or uuid.uuid4().hex) + ".noindex"
 
     def allocate(folder):
         if folder not in roots:

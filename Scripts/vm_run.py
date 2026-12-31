@@ -98,11 +98,10 @@ cd "$folder"
 /bin/rm "$root.tar.gz"
 export TESTRELAY_VM=1
 export TESTRELAY_TEST_RESULTS="$root/Tests.xcresult"
-export CASCADE_TEST_RESULTS="$TESTRELAY_TEST_RESULTS"
 if [ -n "$version" ]; then
     cd "$root"
     set -- /usr/bin/xcodebuild test-without-building -testProductsPath "$folder" \
-        -resultBundlePath "$CASCADE_TEST_RESULTS" -parallel-testing-enabled NO "$@"
+        -resultBundlePath "$TESTRELAY_TEST_RESULTS" -parallel-testing-enabled NO "$@"
 fi
 code=0
 "$@" </dev/null 2>&1 || code=$?

@@ -139,6 +139,7 @@ struct BuildCachePanel: View {
     @AppStorage("cacheMapping") private var mapping = false
     @State private var confirming = false
     @State private var setup = false
+    @State private var choosing = false
 
     static func name(_ path: String) -> String { URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent }
 
@@ -149,15 +150,16 @@ struct BuildCachePanel: View {
         return all == 0 ? "No worktrees yet" : "\(ready) of \(all) worktrees are ready to build"
     }
 
-    private var figures: String {
+    /// What is known, as bars.
+    @ViewBuilder private var figures: some View {
+        let all = cache.statuses.values.reduce(0) { $0 + $1.worktrees.count }, ready = cache.statuses.values.reduce(0) { $0 + $1.ready }
         let hits = cache.usage.report?.hits ?? 0, total = hits + (cache.usage.report?.misses ?? 0)
-        var parts: [String] = []
-        // Rounded down, so 100% always means that nothing was compiled again.
-        if total > 0 { parts.append("\(hits * 100 / total)% of the last build came from the compiler cache.") }
-        if cache.usage.bytes > 0 {
-            parts.append("Package snapshots use \(ByteCountFormatter.string(fromByteCount: cache.usage.bytes, countStyle: .binary)) of 5 GB.")
+        VStack(spacing: 0) {
+            BarRow(title: "Swift packages", value: short(cache.usage.bytes, of: 5), part: Double(cache.usage.bytes) / Double(5 << 30))
+            // Rounded down, so 100% always means that nothing was compiled again.
+            if total > 0 { BarRow(title: "Reused last build", value: "\(hits * 100 / total)%", part: min(Double(hits) / Double(total), 0.9)) }
+            if all > 0 { BarRow(title: "Worktrees ready", value: "\(ready) of \(all)", part: min(Double(ready) / Double(all), 0.9)) }
         }
-        return parts.joined(separator: " ")
     }
 
     @ViewBuilder private var projects: some View {
@@ -189,30 +191,29 @@ struct BuildCachePanel: View {
         OptionToggle(title: "Reuse code across worktrees",
                      detail: "Experimental. Debug builds on Xcode 27.3 or later. Debugger paths may change.",
                      value: Binding(get: { compiler && mapping }, set: { mapping = $0 })).disabled(!compiler)
-        if !figures.isEmpty {
-            Text(figures).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 14)
-        }
-        HStack(spacing: 8) {
-            Button("Clear Cache") { confirming = true }.disabled(cache.checking || cache.usage.snapshots == 0)
-            Button("Xcode & CI") { setup = true }
-        }.controlSize(.small).padding(.top, 16)
-        if !cache.notice.isEmpty { Text(cache.notice).font(.callout).foregroundStyle(.secondary).padding(.top, 12) }
+        Button("Xcode & CI") { choosing = false; setup = true }.padding(.top, 16)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            PageHeader(title: "Build Cache", detail: detail) {
-                if cache.checking { ProgressView().controlSize(.small) }
-                Menu {
-                    Button("Add Project…") { cache.add() }
-                    Button("Import Folder…") { cache.importFolder() }
-                } label: { Label("Add", systemImage: "plus") }
-                    .menuStyle(.button).disabled(cache.checking)
+            PageScroll {
+                VStack(alignment: .leading, spacing: 16) {
+                    CacheTotal(bytes: cache.usage.bytes, detail: detail) {
+                        if cache.checking { ProgressView().controlSize(.small) }
+                        Menu {
+                            Button("Add Project…") { cache.add() }
+                            Button("Import Folder…") { cache.importFolder() }
+                        } label: { Label("Add", systemImage: "plus") }
+                            .menuStyle(.button).disabled(cache.checking)
+                        Button("Options") { choosing = true }
+                            .popover(isPresented: $choosing) { VStack(alignment: .leading, spacing: 0) { options }.padding(18).frame(width: 320) }
+                        Button("Clean Up…") { confirming = true }.disabled(cache.checking || cache.usage.snapshots == 0)
+                    }
+                    if !cache.notice.isEmpty { Text(cache.notice).foregroundStyle(.secondary) }
+                    if !cache.projects.isEmpty { figures }
+                    projects
+                }
             }
-            Divider()
-            WithOptions {
-                VStack(alignment: .leading, spacing: 14) { projects }
-            } options: { options }
         }
         .sheet(isPresented: $setup) {
             VStack(alignment: .trailing, spacing: 0) {
@@ -224,7 +225,7 @@ struct BuildCachePanel: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in cache.refresh() }
         .alert("Clear package snapshots?", isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
-            Button("Clear Cache", role: .destructive) { cache.refresh(clear: true) }
+            Button("Clean Up", role: .destructive) { cache.refresh(clear: true) }
         } message: {
             Text("This removes only Mac Build Tools snapshots. Projects, worktrees and Xcode’s compiler cache stay intact.")
         }

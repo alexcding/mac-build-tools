@@ -17,6 +17,8 @@ from unittest.mock import patch
 from Scripts import network
 import runner_jobs as jobs
 import runner_host
+import runner_mirror
+import runner_options
 import runner_wire as wire
 
 PHONE = dict(project="Demo.xcodeproj", scheme="Demo", plan="", ios="iPhone 18 Pro", os="27.3")
@@ -38,26 +40,29 @@ def archive(entries):
     return result
 
 
+def pack(out, _=None):
+    out.write(archive({"Demo.xcodeproj/project.pbxproj": b"data"}).getvalue())
+
+
 class SessionTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
 
-    def test_native_rejects_ios_before_setup(self):
-        with patch.object(jobs, "run_child") as child:
-            with self.assertRaisesRegex(ValueError, "Tart VM"):
-                jobs.run_job(PHONE, None, None, self.root, lambda: False)
-            with self.assertRaisesRegex(ValueError, "Tart VM"):
-                jobs.xcode_arguments(PHONE, jobs.locations.Layout(self.root))
-            with self.assertRaisesRegex(ValueError, "Tart VM"):
-                network.local_test(PHONE, self.root, self.root, "mac")
-            child.assert_not_called()
-        self.assertEqual(list(self.root.iterdir()), [])
+    def test_native_ios_uses_only_its_own_simulator(self):
+        layout = jobs.locations.Layout(self.root)
+        args = jobs.xcode_arguments(PHONE, layout, device="MADE")
+        self.assertIn("platform=iOS Simulator,id=MADE", args)
+        self.assertEqual(args[args.index("-parallel-testing-enabled") + 1], "NO")
+        self.assertNotIn("CODE_SIGN_IDENTITY=-", args)
+        for job, device in ((PHONE, None), (MAC, "MADE")):
+            with self.assertRaisesRegex(ValueError, "of its own"):
+                jobs.xcode_arguments(job, layout, device=device)
 
     def test_environment_and_clean_on_failure(self):
         seen = []
-        def fail(args, root, env, cancelled):
+        def fail(args, root, env, cancelled, **_):
             for key in ("TMPDIR", "HOME", "CLANG_MODULE_CACHE_PATH", "SWIFT_MODULECACHE_PATH"):
                 self.assertTrue(Path(env[key]).is_relative_to(root))
             self.assertNotIn("SECRET_IN_TEST", env)
@@ -163,6 +168,12 @@ class NetworkTests(unittest.TestCase):
         folder = patch.object(network.records, "directory", return_value=self.root / "Runs")
         folder.start()
         self.addCleanup(folder.stop)
+        for target, name, value in ((runner_options, "file", lambda: self.root / "options.json"),
+                                    (runner_options, "other_build", lambda: None),
+                                    (runner_options, "machine", lambda: dict(chip="Test", cores=8))):
+            fixture = patch.object(target, name, value)
+            fixture.start()
+            self.addCleanup(fixture.stop)
         self.updates = []
         self.gate = threading.Event()
         self.entered = threading.Event()
@@ -205,22 +216,24 @@ class NetworkTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail("Timed out waiting for the host")
 
-    def test_ios_requires_confirmed_tart_before_upload(self):
+    def test_ios_requires_a_confirmed_environment_before_upload(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / PHONE["project"]).mkdir()
-            for reply in ({"ready": True}, {"ready": True, "engine": "mac"}):
-                with patch.object(network.vm_run, "pack_source"), patch.object(wire, "connect"), \
+            for reply, engine in (({"ready": True}, None), ({"ready": True, "engine": "mac"}, "tart")):
+                with patch.object(network.vm_run, "pack_source", side_effect=pack), patch.object(wire, "connect"), \
                         patch.object(wire, "send"), patch.object(network, "response", return_value=reply), \
                         patch.object(wire, "copy_out") as upload:
-                    with self.assertRaisesRegex(ValueError, "did not confirm tart"):
-                        network.submit({"id": "client", "token": "fixture"}, PHONE, root, root)
+                    with self.assertRaisesRegex(ValueError, "No project sent"):
+                        network.submit({"id": "client", "token": "fixture"}, PHONE, root, root, engine)
                     upload.assert_not_called()
 
-    def test_native_host_rejects_ios_before_upload(self):
+    def test_native_host_takes_ios_and_still_refuses_a_vm(self):
+        self.assertEqual(self.host.choose({"job": PHONE}), "mac")
+        self.assertEqual(self.host.choose({"job": PHONE, "engine": "mac"}), "mac")
         peer = self.pair()
         with wire.connect(peer) as sock:
-            wire.send(sock, action="test", id=peer["id"], token=peer["token"], job=PHONE, size=3)
+            wire.send(sock, action="test", id=peer["id"], token=peer["token"], job=PHONE, engine="tart", size=3)
             with self.assertRaisesRegex(ValueError, "Tart VM"):
                 network.response(sock)
         self.assertEqual(self.started, 0)
@@ -250,7 +263,7 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[3], expected)
 
     def test_received_test_is_recorded_with_its_sender(self):
-        def run(*_, record, tart, overrides):
+        def run(*_, record, tart, overrides, **extra):
             self.assertFalse(tart)
             record.feed(b"Test Case '-[A b]' passed (0.100 seconds).\n")
             return 65, b"Expected failure"
@@ -265,7 +278,7 @@ class NetworkTests(unittest.TestCase):
 
     def test_progress_reaches_a_sender_that_asks(self):
         ready = threading.Event()
-        def run(*args, record, tart, overrides):
+        def run(*args, record, tart, overrides, **extra):
             record.phase("Building")
             record.feed(b"SwiftCompile normal arm64 /a/B.swift (in target 'Demo' from project 'Demo')\n")
             while not ready.wait(0.05):
@@ -284,7 +297,7 @@ class NetworkTests(unittest.TestCase):
                 ready.set()
         earlier = set((self.root / "Runs").glob("*.json"))
         with tempfile.TemporaryDirectory() as folder, patch.object(network.records.Record, "merge", watch), \
-                patch.object(network.vm_run, "pack_source", side_effect=lambda out, _: out.write(b"job")), \
+                patch.object(network.vm_run, "pack_source", side_effect=pack), \
                 patch("sys.stdout"), patch("sys.stderr"):
             (Path(folder) / MAC["project"]).mkdir()
             self.assertEqual(network.submit(peer, MAC, Path(folder), Path(folder), alias="mini"), 65)
@@ -297,7 +310,7 @@ class NetworkTests(unittest.TestCase):
     def test_a_pass_without_its_large_result_is_a_pass(self):
         self.host.run = lambda *_: (0, b"All passed")
         with tempfile.TemporaryDirectory() as folder, patch("sys.stdout"), patch("sys.stderr"), \
-                patch.object(network.vm_run, "pack_source", side_effect=lambda out, _: out.write(b"job")):
+                patch.object(network.vm_run, "pack_source", side_effect=pack):
             (Path(folder) / MAC["project"]).mkdir()
             self.assertEqual(network.submit(self.pair(), MAC, Path(folder), Path(folder)), 0)
 
@@ -306,7 +319,7 @@ class NetworkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / MAC["project"]).mkdir()
-            with patch.object(network.vm_run, "pack_source", side_effect=lambda out, _: out.write(b"job")), \
+            with patch.object(network.vm_run, "pack_source", side_effect=pack), \
                     patch.object(wire, "copy_out") as upload:
                 with self.assertRaisesRegex(ValueError, "Tart VM is off"):
                     network.submit(peer, MAC, root, root, "tart")
@@ -321,6 +334,24 @@ class NetworkTests(unittest.TestCase):
         self.wait_for(lambda: not self.host.active)
         return engine
 
+    def test_a_client_sees_only_its_own_picture(self):
+        peer = self.pair()
+        frame = self.root / "RUN.jpg"
+        frame.write_bytes(b"picture")
+
+        def ask(token=peer["token"]):
+            with wire.connect(peer) as sock:
+                wire.send(sock, action="picture", id=peer["id"], token=token)
+                return wire.read(sock, network.response(sock)["size"])
+        self.host.frames = {"another": frame}
+        self.assertEqual(ask(), b"")
+        self.assertFalse(frame.with_suffix(".watch").exists())
+        self.host.frames = {peer["id"]: frame}
+        self.assertEqual(ask(), b"picture")
+        self.assertTrue(frame.with_suffix(".watch").exists())
+        with self.assertRaisesRegex(ValueError, "Access denied"):
+            ask("wrong")
+
     def test_both_engines_share_one_pairing(self):
         peer = self.pair()
         self.assertEqual(self.ask(peer), "mac")
@@ -331,7 +362,8 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(self.updates[-1]["engines"], ["mac", "tart"])
         self.assertEqual([self.ask(peer), self.ask(peer, engine="mac"), self.ask(peer, engine="tart"), self.ask(peer, PHONE)],
                          ["tart", "mac", "tart", "tart"])
-        for extra in (dict(engine="mac", job=PHONE), dict(engine="other"), dict(engine=["mac"])):
+        self.assertEqual(self.ask(peer, PHONE, engine="mac"), "mac")
+        for extra in (dict(engine="other"), dict(engine=["mac"])):
             with self.assertRaises(ValueError):
                 self.ask(peer, **extra)
         self.host.command("share", "tart")

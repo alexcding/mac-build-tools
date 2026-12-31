@@ -57,6 +57,15 @@ class DisposableLocations(unittest.TestCase):
             disposable.snapshot(self.chosen(["temporary"]), self.target)
 
     def test_engine_selection(self):
+        with patch.object(network, "peers", return_value=self.base / "Runners"):
+            self.assertIsNone(network.selected_server(self.base))
+            (self.base / "default-server").write_text("mini\n")
+            # Never here instead, which is what the person switched off.
+            with self.assertRaisesRegex(ValueError, "not paired"):
+                network.selected_server(self.base)
+            (self.base / "Runners").mkdir()
+            (self.base / "Runners/mini.json").write_text("{}")
+            self.assertEqual(network.selected_server(self.base), "mini")
         self.assertEqual(network.selected_engine(self.base), "mac")
         setting = self.base / "local-engine"
         setting.write_text("tart")

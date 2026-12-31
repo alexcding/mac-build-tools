@@ -19,6 +19,10 @@ struct TestRun: Identifiable, Decodable, Equatable, Sendable {
     enum Outcome { case running, passed, failed, stopped }
 
     let id: String
+    /// "app" for an app opened to be used. Everything else is a test.
+    var kind: String?
+    /// The app was up, so what went wrong after is its own.
+    var opened: Bool?
     let pid: pid_t
     let project: String
     let scheme: String
@@ -51,6 +55,8 @@ struct TestRun: Identifiable, Decodable, Equatable, Sendable {
         return abs(Double(info.pbi_start_tvsec) - (launched ?? started).timeIntervalSince1970) < 60
     }
 
+    var isApp: Bool { kind == "app" }
+
     func count(_ state: String) -> Int { tests.lazy.filter { $0.state == state }.count }
     var passed: Int { count("passed") }
     var failed: Int { count("failed") }
@@ -69,6 +75,14 @@ struct TestRun: Identifiable, Decodable, Equatable, Sendable {
     }
 
     func summary(alive: Bool) -> String {
+        if isApp {
+            switch outcome(alive: alive) {
+            case .running: return phase == "Open" ? "Open" : phase + "…"
+            case .stopped: return ended == nil ? "Interrupted" : "Closed"
+            case .passed: return "Closed"
+            case .failed: return opened == true ? "Quit with an error" : "Couldn’t open"
+            }
+        }
         switch outcome(alive: alive) {
         case .running: return tests.isEmpty ? phase + "…" : "\(passed) passed" + (failed > 0 ? ", \(failed) failed" : "")
         case .stopped: return ended == nil ? "Interrupted" : "Stopped"
@@ -148,7 +162,10 @@ final class PairedMacs: ObservableObject {
     private struct Peer: Decodable { let pin: String }
     @Published private(set) var macs: [Mac] = []
     @Published private(set) var nearby: Set<String>?
+    /// Where `mbt test` goes when it names no Mac. Nil is this Mac.
+    @Published private(set) var chosen: String?
     let directory: URL
+    private var choice: URL { directory.deletingLastPathComponent().appendingPathComponent("default-server") }
     private var searched = Date.distantPast
     private var searching = false
 
@@ -165,6 +182,15 @@ final class PairedMacs: ObservableObject {
             return Mac(id: file.deletingPathExtension().lastPathComponent, pin: peer.pin)
         }.sorted { $0.id < $1.id }
         if next != macs { macs = next; searched = .distantPast }
+        let name = (try? String(contentsOf: choice, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let now = name.flatMap { name in next.contains { $0.id == name } ? name : nil }
+        if now != chosen { chosen = now }
+    }
+
+    func choose(_ name: String?) {
+        if let name { try? name.write(to: choice, atomically: true, encoding: .utf8) }
+        else { try? FileManager.default.removeItem(at: choice) }
+        reload()
     }
 
     /// Looks on the network only when there is a paired Mac to look for, at most once a minute.
@@ -184,7 +210,7 @@ final class PairedMacs: ObservableObject {
     }
 
     func status(_ mac: Mac, running: [TestRun]) -> String {
-        if running.contains(where: { $0.host == mac.id }) { return "Testing" }
+        if let run = running.first(where: { $0.host == mac.id }) { return run.isApp ? "Running" : "Testing" }
         guard let nearby else { return "" }
         return nearby.contains(mac.pin) ? "Ready" : "Not found"
     }
@@ -202,8 +228,8 @@ struct PairSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Pair a Mac").font(.title2.bold())
-                Text("On the other Mac, turn on Tests from other Macs on This Mac or Tart VM. Then open Settings, choose Invite a Mac or Manage, and make a new invitation. It works once and expires in five minutes.")
+                Text("Add a Mac").font(.title2.bold())
+                Text("On the other Mac, open Mac Build Tools, select This Mac and turn on Accept work. Then open Settings, choose Invite a Mac or Manage, and make a new invitation. It works once and expires in five minutes.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Form {

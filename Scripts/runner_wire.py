@@ -1,6 +1,7 @@
 """Small, length-delimited messages over pinned TLS. No credentials in Bonjour."""
 import base64
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -133,7 +134,15 @@ def connect(peer):
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
-    with socket.create_connection((peer["host"], peer["port"]), timeout=12) as tcp:
+    try:
+        tcp = socket.create_connection((peer["host"], peer["port"]), timeout=12)
+    except OSError as error:
+        if error.errno == errno.EHOSTUNREACH:
+            # What macOS answers an app without its Local Network permission, too.
+            raise ConnectionError("Can’t reach the other Mac. Check that it is on, and that Mac Build Tools is allowed in System Settings → "
+                                  "Privacy & Security → Local Network.") from error
+        raise
+    with tcp:
         with context.wrap_socket(tcp) as sock:
             if not secrets.compare_digest(digest(sock.getpeercert(True)), peer["pin"]):
                 raise ValueError("Runner identity changed. Nothing was sent.")

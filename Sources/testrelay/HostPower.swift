@@ -35,6 +35,7 @@ final class HostPower: ObservableObject {
     @Published private(set) var locked: Bool?
     @Published var problem = ""
     @Published private(set) var policy = DisplayPolicy.system
+    var changed: () -> Void = {}
     private var activity: NSObjectProtocol?
     private var monitor: Task<Void, Never>?
     private var shades = [NSPanel]()
@@ -56,6 +57,7 @@ final class HostPower: ObservableObject {
             problem = ""
         } catch { problem = error.localizedDescription }
         refresh()
+        changed()
     }
 
     func refresh() {
@@ -72,6 +74,7 @@ final class HostPower: ObservableObject {
     func set(_ value: DisplayPolicy, save: Bool = true) {
         stop()
         policy = value
+        defer { changed() }
         if save { UserDefaults.standard.set(value.rawValue, forKey: "displayPolicy") }
         if !value.options.isEmpty {
             activity = ProcessInfo.processInfo.beginActivity(options: value.options, reason: "Keep the Mac Build Tools host available")
@@ -142,6 +145,7 @@ struct HostSettings: View {
     @ObservedObject var power: HostPower
     @ObservedObject var macs: PairedMacs
     @ObservedObject var store: RunStore
+    @StateObject private var local = RemoteMac(name: nil)
     @State private var pairing = false
     @State private var managing = false
     @State private var forgetting: PairedMacs.Mac?
@@ -160,7 +164,7 @@ struct HostSettings: View {
                     }
                     if !power.problem.isEmpty { Text(power.problem).foregroundStyle(.red) }
                 } footer: {
-                    Text("Network sharing stays off until you start it.").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Accept work stays off until you turn it on.").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Section {
                     Picker("While Mac Build Tools is open", selection: Binding(get: { power.policy }, set: { power.set($0) })) {
@@ -177,27 +181,7 @@ struct HostSettings: View {
                         .foregroundStyle(.secondary).multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Section {
-                    ForEach(runner.clients) { mac in
-                        HStack {
-                            Text(mac.name).lineLimit(1).truncationMode(.middle)
-                            Spacer()
-                            Text(mac.state).foregroundStyle(.secondary)
-                        }
-                    }
-                    if runner.active {
-                        Button(runner.clients.isEmpty ? "Invite a Mac" : "Manage") { managing = true }.disabled(runner.address.isEmpty || runner.stopping)
-                    } else {
-                        Text("To pair a Mac, first turn on Tests from other Macs on This Mac or Tart VM.").foregroundStyle(.secondary)
-                    }
-                } header: {
-                    Text("Macs that can test here")
-                } footer: {
-                    Text("Only pair Macs you trust. On This Mac, their tests run as you and can reach your files. In a Tart VM, they stay inside the VM. Closing the window keeps sharing on.")
-                        .foregroundStyle(.secondary).multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                }
-                Section("Send tests to another Mac") {
+                Section("Macs that run your projects") {
                     ForEach(macs.macs) { mac in
                         HStack(spacing: 10) {
                             Text(mac.id).lineLimit(1).truncationMode(.middle)
@@ -206,17 +190,52 @@ struct HostSettings: View {
                             Button("Forget") { forgetting = mac }.controlSize(.small)
                         }
                     }
-                    Button("Pair a Mac") { pairing = true }
+                    Button("Add Mac") { pairing = true }
+                }
+                Section {
+                    ForEach(runner.clients) { mac in
+                        HStack {
+                            Text(mac.name).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Text(mac.state).foregroundStyle(.secondary)
+                            Picker("Role", selection: Binding(get: { RunnerRole(rawValue: mac.role ?? "") ?? .tester },
+                                                              set: { runner.send("role", id: "\(mac.id):\($0.rawValue)") })) {
+                                ForEach(RunnerRole.allCases, id: \.self) { Text($0.name).tag($0) }
+                            }.labelsHidden().fixedSize().accessibilityLabel("Role of \(mac.name)")
+                        }
+                    }
+                    if runner.active {
+                        Button(runner.clients.isEmpty ? "Invite a Mac" : "Manage") { managing = true }.disabled(runner.address.isEmpty || runner.stopping)
+                    } else {
+                        Text("To invite a Mac, first turn on Accept work under This Mac.").foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Macs that send work here")
+                } footer: {
+                    Text("A Viewer sees status, a Tester also runs tests, and an Admin also changes the options below from their Mac. Only pair Macs you trust. Their work runs as you and can reach your files. In a Tart VM it stays inside the VM. Closing the window keeps Accept work on.")
+                        .foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Section {
+                    RunnerOptionRows(options: local.options ?? RunnerOptions(), enabled: !local.changing, change: local.change)
+                    if !local.problem.isEmpty { Text(local.problem).foregroundStyle(.red) }
+                    if runner.active {
+                        Button("Clear Kept Files") { runner.send("clear") }
+                        if !runner.problem.isEmpty { Text(runner.problem).foregroundStyle(.red) }
+                    }
+                } header: {
+                    Text("How their work runs")
                 }
             }.formStyle(.grouped).scrollContentBackground(.hidden).frame(maxWidth: 640).padding(.leading, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .task { await local.refresh() }
         .sheet(isPresented: $pairing) { PairSheet(macs: macs) }
         .sheet(isPresented: $managing) { RunnerPanel(runner: runner) }
         .alert("Forget \(forgetting?.id ?? "this Mac")?", isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }),
                presenting: forgetting) { mac in
             Button("Cancel", role: .cancel) {}
-            Button("Forget", role: .destructive) { forgetProblem = PairSheet.run(["forget", mac.id]); macs.reload() }
+            Button("Forget", role: .destructive) { forgetProblem = PairSheet.run(["forget", mac.id]); if forgetProblem == nil, macs.chosen == mac.id { macs.choose(nil) }; macs.reload() }
         } message: { _ in
             Text("You’ll need a new invitation to send tests there again. To remove access completely, revoke this Mac on the other one too.")
         }

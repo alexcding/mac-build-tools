@@ -1,18 +1,18 @@
 # Mac Build Tools network runner
 
 Run trusted macOS or iOS Simulator tests on a spare Mac. Mac Build Tools is the
-app on the host and the CLI on the client. No Cascade installation, Tart,
+app on the host and the CLI on the client. No Tart,
 VM image, SSH server, or separate account is required.
 
 ## Choose the environment
 
-Turn on **This Mac** or **Tart VM** on the host.
+On the host, select **This Mac** and turn on **Accept work**. To use a VM, turn on **Accept work in this VM** under **Tart VM**.
 Both can be on. They share pairings, so review clients before turning on **This Mac**.
 Tests run one at a time. Turning one off stops its running test.
 
 | Test sent | Where it runs |
 | --- | --- |
-| iOS | Tart VM |
+| iOS | As macOS below. On the host itself, a simulator made for the test |
 | macOS with `--environment mac` | The host's desktop |
 | macOS with `--environment tart` | Tart VM |
 | macOS without `--environment` | Whichever is on, or Tart VM if both are |
@@ -23,6 +23,11 @@ and no network. Include dependencies in the snapshot or template. The VM
 uses its own Xcode, simulator and build folders. The host stages the source
 and results, then discards the VM. Only session and result locations apply.
 A missing template or failed VM job never triggers native execution.
+
+While a run's page is open on the client, it shows the app being tested, about one picture
+a second: the simulator's screen, the VM's screen, or the windows of the Mac app the run built.
+The host's desktop and other apps are never in it. Mac apps need **Allow Screen Recording**
+under **This Mac** on the host, and an unlocked desktop. Pictures are not kept.
 
 To require a particular environment, use `mbt test --host mini --environment tart`
 or `--environment mac` with the project and scheme. If it is off, the command stops before
@@ -37,7 +42,7 @@ uses the local picker selection, initially This Mac. The original `mbt remote mi
    desktop available for UI tests. Approve macOS test automation prompts
    locally on the first run.
 2. Copy this build of Mac Build Tools.app to Applications and open it. Select
-   **This Mac** or **Tart VM** and turn on **Tests from other Macs**. Allow local network access and incoming
+   **This Mac** and turn on **Accept work**, or its **Tart VM** tab to use a VM. Allow local network access and incoming
    connections when macOS asks. The Mac advertises `_testrelay._tcp` on
    Bonjour. The host accepts private IPv4 connections. Use the same trusted
    LAN on both Macs. The app requests that the system stay awake while sharing.
@@ -83,7 +88,7 @@ the newest installed compatible iOS version. Use `--plan` to select a test
 plan or `--results` to choose a parent folder for returned bundles.
 The default is `~/Library/Developer/TestRelay/Results/run-*/Tests.xcresult`.
 
-For Cascade or another CI client, set the ordinary test command to
+For CI, or an editor or agent that takes a test command, use
 
 ```sh
 "/Applications/Mac Build Tools.app/Contents/MacOS/mbt" test --host mini --project Demo.xcodeproj --scheme DemoMac
@@ -95,6 +100,64 @@ dependencies and links outside the checkout are unavailable. Logs go to
 standard output when the run ends. Until then, the current step and test counts go to
 standard error if both Macs have 0.3.2 or newer. A failed test exits nonzero and returns its result bundle if
 available. An unavailable runner fails the command without executing it locally.
+
+## Roles
+
+Each paired Mac has a role on the host. Choose it on the host, in **Settings → Macs that send work here**.
+
+| Role | See status | Run and cancel its own tests | Change options, clear kept files |
+| --- | --- | --- | --- |
+| Viewer | Yes | No | No |
+| Tester | Yes | Yes | No |
+| Admin | Yes | Yes | Yes |
+
+A new pairing is a Tester, and so is one made before 0.3.3. The host checks the role on every
+request, and a change applies at once. A Mac that becomes a Viewer has its running test stopped.
+Roles, pairings and **This Mac** can be changed only on the host, so an Admin cannot promote
+anyone. Changes are kept in a list with who made them, which the host and Admins can see.
+
+A role limits what the runner accepts. It is not a sandbox. When **This Mac** is on, a Tester's code runs as
+the host's user and could change its files, including these settings. Use **Tart VM** for Macs you trust less.
+
+## Options and status
+
+Select a paired Mac in the sidebar to see its memory, disk, load, running tests, VM images, your
+recent tests, build cache and options. The host's own options are in **Settings → How their work runs**.
+From Terminal:
+
+```sh
+mbt options --host mini
+mbt options --host mini jobs=4 cache=on
+mbt options --host mini --json
+mbt options --host mini --clear
+mbt options jobs=4
+```
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `jobs` | 2 | Xcode build jobs, up to the Mac's cores |
+| `mirror` | on | Keep a copy of each project, so a run sends only changed files |
+| `cache` | on | Keep Xcode's compilation cache between runs on **This Mac** |
+| `storageGB` | 20 | Limit for both. The project used longest ago is removed first |
+| `wait` | on | Start a test when no other Xcode build or CI job is running, for up to 20 minutes |
+| `tart` | | Turn **Tart VM** on or off. Only with `--host` |
+| `display` | | `system`, `computer`, `display` or `dim`. Only with `--host` |
+
+`wait` looks before a test starts. A build that begins later runs beside it. It knows `xcodebuild` and the job
+processes of GitHub Actions, GitLab and Buildkite runners.
+
+## Copies of projects
+
+The host keeps one compressed copy for each repository and paired Mac. All worktrees of a repository share it. `mbt test`
+brings it up to date on its own. To do that before a test, for example when a tool creates a worktree, run this from the Git root:
+
+```sh
+mbt mirror --host mini
+```
+
+The host still unpacks each run into a new folder and deletes that folder afterwards. The copy and compiled code
+stay in `Host/Kept.noindex`, which only the host's user can read, until they are cleared, exceed the limit or the Mac is revoked.
+Turn `mirror` and `cache` off to keep nothing. Other paired Macs never use your copy or cache.
 
 ## Build locations
 
@@ -118,7 +181,7 @@ takes priority for a single run. Each result has its own `run-*` directory.
 | DerivedData | Per-job build database, index, SDK cache and build logs |
 | Build products and intermediates | SYMROOT and OBJROOT inside DerivedData, including precompiled headers |
 | Install staging | DSTROOT inside the session |
-| Module and compilation caches | Private Clang, Swift and compilation caches under DerivedData |
+| Module and compilation caches | Private Clang and Swift module caches under DerivedData. The compilation cache is kept between runs when `cache` is on |
 | Package checkouts and cache | Dedicated Swift package folders and disabled shared repository cache |
 | Developer tools cache | Per-job CACHE_ROOT, CCHROOT, XDG and Cargo caches |
 | Archives and exports | Temporary folders for build scripts using `$TESTRELAY_ARCHIVES` and `$TESTRELAY_EXPORTS` |
@@ -146,24 +209,26 @@ mbt locations --reset
 
 The last command resets every override on this Mac. The folder selection
 is stored in `~/Library/Application Support/TestRelay/Network/locations.json`.
-Client requests cannot select host folders. A selected parent is never a
+Client requests cannot select host folders, even from an Admin. A selected parent is never a
 cleanup target. Each job creates a private subfolder in each distinct parent,
-with one name shared across those volumes. Cleanup checks the identity of
+at the same path each time for one project so Xcode can reuse compiled code, with one name shared across those volumes. Cleanup checks the identity of
 each recorded directory. If a drive is unavailable, reconnect it before
 retrying. If a job directory was replaced, cleanup stops for inspection.
 
 ## What gets discarded
 
-- Only one test runs at a time, with two Xcode build jobs and parallel testing
+- Only one test runs at a time, with two Xcode build jobs unless `jobs` says otherwise, and parallel testing
   disabled. Up to four clients can have one request each, including queued
   requests. A run can spend 30 minutes testing within a 40-minute queue and
   execution window.
 - Every job gets its own project, temporary HOME, temporary files, DerivedData,
   Swift package checkouts, package cache, module caches and test results.
   Xcode and the installed SDKs and runtime images remain in place.
-- iOS tests require a host that confirms Tart mode before the project is
-  uploaded. A native runner rejects iOS requests. Only the disposable guest
-  runs the iOS test, and the read-only template stays in place.
+- An iOS test on the host itself gets a new simulator, with no clones, and it is
+  deleted when the test ends, fails or is stopped. One left by a crash is deleted
+  before the next iOS test. The host's own simulators are never used or changed.
+  The host needs that iOS version installed in Xcode. A host before 0.3.3 only
+  runs iOS tests in Tart VM.
 - A completed command cleans up before reporting. Cancellation or a lost
   connection requests cleanup. After an abrupt shutdown, starting sharing
   again retries pending cleanup. A result already returned to the sender is

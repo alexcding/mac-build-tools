@@ -55,9 +55,15 @@ def directory():
     return wire.BASE / "Runs"
 
 
+class Busy(ValueError):
+    """The other Mac still has a run from this one."""
+
+
 class Record:
-    def __init__(self, job, root, *, engine, host=None, client=None, echo=False):
+    def __init__(self, job, root, *, engine, host=None, client=None, echo=False, opens=False):
         self.partial = b""
+        # Passes clicks and keys to an app this run opened.
+        self.input = None
         self.echo, self.said, self.told = echo, None, 0
         self.changed = {}
         self.tests, self.issues = {}, {}
@@ -68,7 +74,7 @@ class Record:
                          path=job["project"] if client else str(root / job["project"]),
                          branch="" if client else branch(root), engine=engine, host=host,
                          device=job["ios"], phase="Copying", started=time.time(), launched=LAUNCHED,
-                         sender=client and dict(id=client[0], name=client[1]))
+                         sender=client and dict(id=client[0], name=client[1]), **({"kind": "app"} if opens else {}))
         self.save(force=True)
         prune()
 
@@ -87,9 +93,15 @@ class Record:
             wire.save(self.file, dict(self.data, tests=tests))
 
     def phase(self, name):
-        self.data["phase"] = name
+        self.enter(name)
         self.save(force=True)
         self.say()
+
+    def enter(self, name):
+        self.data["phase"] = name
+        if name == "Open":
+            # A failure after this is the app's own, not the build's.
+            self.data.update(opened=True, now="")
 
     def say(self):
         """Tell the terminal that started this test how it is going."""
@@ -132,7 +144,8 @@ class Record:
         phase, now, tests = (update.get(key) for key in ("phase", "now", "tests")) if isinstance(update, dict) else (None,) * 3
         if not isinstance(phase, str) or not isinstance(now, str) or not isinstance(tests, list):
             raise ValueError("Invalid test progress.")
-        self.data.update(phase=clean(phase, 40), now=clean(now))
+        self.data["now"] = clean(now)
+        self.enter(clean(phase, 40))
         for item in tests:
             if not isinstance(item, dict) or not isinstance(item.get("name"), str) or item.get("state") not in STATES:
                 raise ValueError("Invalid test progress.")
@@ -198,7 +211,7 @@ class Record:
         self.data.update(phase="Finished", ended=time.time(), code=code, stopped=stopped,
                          result=str(result) if result else None, problem=problem)
         self.save(force=True)
-        for path in (self.frame, self.frame.with_suffix(".watch")):
+        for path in (self.frame, self.frame.with_suffix(".watch"), self.frame.with_suffix(".input")):
             with contextlib.suppress(OSError):
                 path.unlink()
 
@@ -216,15 +229,15 @@ def prune():
     with contextlib.suppress(OSError):
         files = sorted(directory().glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True)
         for path in files[KEEP:]:
-            for item in (path, path.with_suffix(".jpg"), path.with_suffix(".watch")):
+            for item in (path, *(path.with_suffix(end) for end in (".jpg", ".watch", ".input"))):
                 with contextlib.suppress(OSError):
                     item.unlink()
 
 
 @contextlib.contextmanager
-def track(job, root, *, engine, host=None, client=None, echo=False):
+def track(job, root, *, engine, host=None, client=None, echo=False, opens=False):
     """client is the (id, name) of a paired Mac that sent this test here."""
-    record = Record(job, root, engine=engine, host=host, client=client, echo=echo)
+    record = Record(job, root, engine=engine, host=host, client=client, echo=echo, opens=opens)
     try:
         yield record
     except (KeyboardInterrupt, InterruptedError):

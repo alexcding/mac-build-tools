@@ -9,16 +9,18 @@ struct TestRunnerPanel: View {
     @ObservedObject var installer: Console
     @ObservedObject var library: VMImages
     @ObservedObject var mac: IsolatedMac
-    @Binding var destination: RelayDestination
+    @ObservedObject var projects: RemoteProjects
     @Binding var status: TartStatus?
     @Binding var operation: String
     @Binding var copying: Bool
     /// Only the VM shows, in full screen.
     let alone: Bool
     let fullScreen: () -> Void
+    let invite: () -> Void
     let open: (TestRun) -> Void
-    @State private var problem = ""
     @State private var locations = false
+    @State private var pictures = AppPicture.allowed
+    @State private var clicks = AppInputPoster.allowed
 
     private var tart: Bool { environment == .tart }
     private var on: Bool { runner.sharing.contains(environment) }
@@ -33,12 +35,6 @@ struct TestRunnerPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if alone {
-                EmptyView()
-            } else {
-                PageHeader(title: environment.label, detail: state) { toggle }
-            }
-            if !alone { Divider() }
             if tart {
                 HStack(alignment: .top, spacing: 0) {
                     VStack(spacing: 0) {
@@ -49,9 +45,9 @@ struct TestRunnerPanel: View {
                         Divider()
                         SidePane { options }
                     }
-                }
+                }.padding(.top, alone ? 0 : 14)
             } else {
-                WithOptions { content } options: { options }
+                PageScroll { content }
             }
         }
         .sheet(isPresented: $locations) {
@@ -68,9 +64,9 @@ struct TestRunnerPanel: View {
 
     // MARK: Page
 
-    // A run sent to another Mac is in the sidebar only.
+    // A run sent to another Mac is on that server's page.
     private var running: [TestRun] { store.running.filter { $0.host == nil && $0.environment == environment } }
-    private var trouble: String { !problem.isEmpty ? problem : destination == environment ? runner.problem : "" }
+    private var trouble: String { runner.problem }
 
     /// Over the VM's screen, and only when there is something to say.
     private var notices: some View {
@@ -95,85 +91,87 @@ struct TestRunnerPanel: View {
             }
             if !trouble.isEmpty { Text(trouble).foregroundStyle(.red).textSelection(.enabled) }
             ForEach(running) { run in RunningCard(run: run, runner: runner, expected: store.expected(run)) { open(run) } }
-            if running.isEmpty && finished.isEmpty {
-                Hero(title: "No tests yet", detail: "Tests that run here appear on this page.", fills: false) { ScreenArt(tart: false) } actions: {}
-            } else if !finished.isEmpty {
+            ProjectLanes(server: nil, projects: projects, store: store, runner: runner, open: open)
+            if !finished.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     SectionTitle("Recent runs")
                     VStack(spacing: 0) { ForEach(finished.prefix(8)) { run in RunRow(run: run) { open(run) } } }
                 }
             }
+            others
         }
     }
 
     private var state: String {
         if runner.stopping { return "Turning off…" }
-        if on { return runner.address.isEmpty || !runner.confirmed.contains(environment) ? "Turning on…" : "On at \(runner.address)" }
+        if on { return runner.address.isEmpty || !runner.confirmed.contains(environment) ? "Turning on…" : "Their Mac app tests run in a new VM each time." }
         if checking { return "Checking the VM…" }
-        if !ready { return "Set up the VM to test here" }
-        return tart ? "Test in a fresh virtual Mac, deleted after every run" : "Test on the signed-in desktop"
+        return ready ? "Run their tests in a new VM, deleted after each." : "Set up the VM first."
+    }
+
+    /// The Macs that send work here, and what they may do.
+    private var others: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                SectionTitle("Macs that send work here")
+                Spacer()
+                Button("Test Folders") { locations = true }
+                Button("Add or Manage", action: invite)
+            }.padding(.bottom, 6)
+            ForEach(runner.clients) { client in
+                Divider()
+                HStack(spacing: 9) {
+                    Image(systemName: "laptopcomputer").foregroundStyle(.secondary)
+                    Text(client.name).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Text(client.state).foregroundStyle(.secondary)
+                }.frame(height: 38)
+            }
+            if runner.clients.isEmpty { note(runner.active ? "None yet." : "Turn on Accept work to let your other Macs run their projects here.") }
+            if on {
+                note("Their code runs as you and can reach your files. Only pair Macs you trust.")
+                if !pictures {
+                    note("To let them see an app they run here, allow Screen Recording. Only that app’s windows are sent.")
+                    Button("Allow Screen Recording") { pictures = CGRequestScreenCaptureAccess() }.padding(.top, 8)
+                }
+                if !clicks {
+                    note("To let them click and type in that app, allow Accessibility.")
+                    Button("Allow Accessibility") {
+                        clicks = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                    }.padding(.top, 8)
+                }
+            }
+        }
     }
 
     private var toggle: some View {
-        HStack(spacing: 10) {
-            Text("Tests from other Macs").foregroundStyle(.secondary).accessibilityHidden(true)
-            Toggle("Tests from other Macs", isOn: Binding(get: { on }, set: { if $0 { turnOn() } else { runner.turnOff(environment) } }))
-                .toggleStyle(.switch).labelsHidden().controlSize(.regular)
-                .disabled(runner.stopping || copying || (!on && !ready))
-        }.help("Let your other Macs test here. Pair them in Settings.")
+        OptionToggle(title: "Accept work in this VM", detail: state,
+                     value: Binding(get: { on }, set: { if $0 { runner.accept(environment) } else { runner.turnOff(environment) } }))
+            .disabled(runner.stopping || copying || (!on && !ready))
     }
 
     // MARK: Options
 
     @ViewBuilder private var options: some View {
-        if tart {
-            let locked = runner.active || !running.isEmpty
-            if mac.busy {
-                HStack(spacing: 8) {
-                    Button(action: fullScreen) { Text("Full Screen").frame(maxWidth: .infinity) }
-                        .help("Press Control-Command-F to leave").disabled(mac.machine == nil)
-                    Button { Task { await mac.stop() } } label: { Text("Stop").frame(maxWidth: .infinity) }
-                        .help("Stop and delete this copy").disabled(mac.message == IsolatedMac.deleted)
-                }.controlSize(.large).padding(.bottom, 20)
-            } else {
-                VMImageList(library: library, selected: image, changed: check, locked: locked, open: run)
-                Divider().padding(.vertical, 18)
-            }
-            if let image { VMInfo(image: image, mac: mac, locked: locked) { Task { await library.use(image); check() } } }
+        let locked = runner.active || !running.isEmpty
+        if mac.busy {
+            HStack(spacing: 8) {
+                Button(action: fullScreen) { Text("Full Screen").frame(maxWidth: .infinity) }
+                    .help("Press Control-Command-F to leave").disabled(mac.machine == nil)
+                Button { Task { await mac.stop() } } label: { Text("Stop").frame(maxWidth: .infinity) }
+                    .help("Stop and delete this copy").disabled(mac.message == IsolatedMac.deleted)
+            }.controlSize(.large).padding(.bottom, 20)
         } else {
-            title("Temporary test folders", action: "Edit") { locations = true }
-            fact("folder", "Test workspace", "Private copy of the project")
-            fact("folder", "Temporary home", "Separate from yours")
-            fact("folder", "Build and package folders", "Built fresh for every run")
-            note("Deleted after the run. Results are kept.")
+            VMImageList(library: library, selected: image, changed: check, locked: locked, open: run)
             Divider().padding(.vertical, 18)
-            title("Tests from other Macs", action: nil) {}
-            note("They run as you and can reach your files. " + (runner.clients.isEmpty ? "Only pair Macs you trust."
-                : "Paired: " + runner.clients.map(\.name).joined(separator: ", ") + "."))
         }
-    }
-
-    private func title(_ text: String, action: String?, disabled: Bool = false, run: @escaping () -> Void) -> some View {
-        HStack {
-            SectionTitle(text)
-            Spacer()
-            if let action { Button(action, action: run).controlSize(.small).disabled(disabled) }
-        }.padding(.bottom, 4)
+        if let image { VMInfo(image: image, mac: mac, locked: locked) { Task { await library.use(image); check() } } }
+        Divider().padding(.top, 18)
+        toggle
     }
 
     private func note(_ text: String) -> some View {
         Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
-    }
-
-    private func fact(_ symbol: String, _ title: String, _ detail: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 18)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                if !detail.isEmpty { Text(detail).font(.callout).foregroundStyle(.secondary) }
-            }
-            Spacer(minLength: 0)
-        }.lineLimit(1).padding(.vertical, 6).contentShape(Rectangle()).accessibilityElement(children: .combine)
     }
 
     /// The chosen image may be ready where the one before was not.
@@ -188,17 +186,9 @@ struct TestRunnerPanel: View {
         mac.start(base: URL(fileURLWithPath: image.path))
     }
 
-    private func turnOn() {
-        do {
-            try environment.save()
-            destination = environment
-            problem = ""
-            runner.start(environment: environment)
-        } catch { problem = error.localizedDescription }
-    }
 }
 
-private struct RunRow: View {
+struct RunRow: View {
     let run: TestRun
     let open: () -> Void
 
@@ -223,7 +213,7 @@ private struct RunRow: View {
     }
 }
 
-private struct RunningCard: View {
+struct RunningCard: View {
     let run: TestRun
     let runner: NetworkRunner
     let expected: Int?
@@ -241,7 +231,7 @@ private struct RunningCard: View {
                 }.buttonStyle(.plain)
                 Text(run.started, style: .timer).font(.system(size: 15, weight: .semibold)).monospacedDigit()
                     .multilineTextAlignment(.trailing).frame(width: 64, alignment: .trailing)
-                Button("Watch", action: open)
+                Button(run.isApp ? "Show Window" : "Watch", action: open)
                 Button(stopping ? "Stopping…" : "Stop") { stopping = true; run.stop(runner) }.disabled(stopping)
             }
             Text(run.origin).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).padding(.top, -8)
@@ -281,8 +271,8 @@ struct RunPage: View {
     @State private var failuresOnly = false
 
     private var alive: Bool { store.live.contains(run.id) }
-    /// Only a VM on this Mac has a screen to show. A test on This Mac uses the desktop itself.
-    private var hasScreen: Bool { alive && run.engine == "tart" && run.host == nil }
+    /// A VM here always has a screen to show. Anything else has once its first picture came.
+    private var hasScreen: Bool { alive && ((run.engine == "tart" && run.host == nil) || store.frame != nil) }
     private var steps: [String] {
         run.host != nil && ["Copying", "Running"].contains(run.phase) ? ["Copying", "Running"] : run.engine == "tart" ? ["Copying", "Starting VM", "Building", "Testing"]
             : ["Copying", "Building", "Testing"]
@@ -311,15 +301,16 @@ struct RunPage: View {
                 }.frame(maxWidth: hasScreen ? 280 : .infinity, maxHeight: .infinity, alignment: .topLeading)
             }.padding(.horizontal, 28).padding(.vertical, 22).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .onAppear { if hasScreen { store.watching = run.id } }
-        .onDisappear { store.watching = nil }
+        .onAppear { if alive { store.watching = run.id } }
+        // The next page appears before this one goes.
+        .onDisappear { if store.watching == run.id { store.watching = nil } }
     }
 
     private var screen: some View {
         ZStack {
             Color.black
             if let data = store.frame, let image = NSImage(data: data) {
-                Image(nsImage: image).resizable().scaledToFit().accessibilityLabel("The test Mac’s screen")
+                Image(nsImage: image).resizable().scaledToFit().accessibilityLabel("The app being tested")
             } else {
                 VStack(spacing: 10) {
                     ProgressView().controlSize(.small)

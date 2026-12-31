@@ -7,7 +7,8 @@ Mac Build Tools • Disposable workspaces for macOS
   mbt xcodebuild [--from MAIN_PROJECT] [--map-paths] XCODEBUILD_ARGS...
   mbt cache stats | clear
   mbt cache prepare [--automatic | --from MAIN_PROJECT] WORKTREE.xcworkspace|WORKTREE.xcodeproj
-  mbt test [--host NAME] [--environment mac|tart] --project PATH --scheme SCHEME [--plan PLAN] [--ios MODEL [--os VERSION]] [--results FOLDER]
+  mbt test [--host NAME | --local] [--environment mac|tart] --project PATH --scheme SCHEME [--plan PLAN] [--ios MODEL [--os VERSION]] [--results FOLDER]
+  mbt run [--host NAME] --project PATH --scheme SCHEME [--show]
   mbt run --environment tart [--window] [--image FOLDER] -- COMMAND [ARG ...]
   mbt run [--environment mac] [--copy-home RELATIVE_PATH ...] -- COMMAND [ARG ...]
   mbt run --workspace-only -- COMMAND [ARG ...]
@@ -16,6 +17,8 @@ Mac Build Tools • Disposable workspaces for macOS
   mbt pair NAME [--address IP]
   mbt remote NAME --project PATH --scheme SCHEME [--plan PLAN] [--ios MODEL [--os VERSION]] [--results FOLDER]
   mbt forget NAME
+  mbt mirror --host NAME
+  mbt options [--host NAME] [--json] [--clear] [NAME=VALUE ...]
   mbt demo
   mbt doctor
   mbt vm status | install-tart | install-template
@@ -30,7 +33,8 @@ Mac Build Tools • Disposable workspaces for macOS
   mbt mcp --root PROJECT_DIRECTORY
 
 Run from the project root. Use trusted projects only.
-run copies the project, local tools and user apps. Direct writes are filtered.
+run --project builds a Mac app on a paired Mac, opens it there and shows its window here until you stop it.
+run -- COMMAND copies the project, local tools and user apps. Direct writes are filtered.
 --workspace-only skips the profile and allows external writes.
 display opens the built-in desktop. --unit-test shows the bundled AppKit XCTest.
 --isolated and --simulator show the local image library. Add --base to start a private copy directly.
@@ -51,10 +55,15 @@ func main(_ args: [String]) throws -> Int32 {
         try RunnerDiscovery.cli(["_hosts", RunnerDiscovery.browse()])
     case "test" where args.contains("--user") || args.contains("--result"):
         return try TestRequest(Array(args.dropFirst())).execute()
-    case "test", "locations", "pair", "remote", "forget":
+    case "test", "locations", "pair", "remote", "forget", "mirror", "options":
         try RunnerDiscovery.cli(args)
     case "vm":
         try launchVMCommand(Array(args.dropFirst()))
+    case "_app-picture":
+        guard args.count == 3 else { throw Failure(usage) }
+        AppPicture.command(folder: args[1], file: args[2])
+    case "_app-live":
+        AppPicture.live(Array(args.dropFirst()))
     case "_display-probe":
         guard args.count == 2, let id = UInt32(args[1]) else { throw Failure(usage) }
         try runDisplayProbe(id)
@@ -114,6 +123,8 @@ func main(_ args: [String]) throws -> Int32 {
         try options.finish()
         try offscreenDemo()
         return 0
+    case "run" where !args.contains("--") && args.contains("--project"):
+        try RunnerDiscovery.cli(args)
     case "run":
         guard let split = args.firstIndex(of: "--"), split + 1 < args.count else { throw Failure(usage) }
         var flags = Array(args[1..<split])

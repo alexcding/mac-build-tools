@@ -202,11 +202,14 @@ struct BuildCache: Sendable {
         return Dictionary(pairs) { first, _ in first }
     }
 
-    private static func branch(of project: URL) -> String {
+    /// The branch checked out where the project is, or its folder's name.
+    static func branch(of project: URL) -> String {
         var root = project.deletingLastPathComponent()
         while root.path != "/" && !FileManager.default.fileExists(atPath: root.appendingPathComponent(".git").path) {
             root.deleteLastPathComponent()
         }
+        let own = (try? String(contentsOf: root.appendingPathComponent(".git/HEAD"), encoding: .utf8)) ?? ""
+        if own.hasPrefix("ref: refs/heads/") { return own.dropFirst(16).trimmingCharacters(in: .newlines) }
         if let link = try? String(contentsOf: root.appendingPathComponent(".git"), encoding: .utf8), link.hasPrefix("gitdir: ") {
             let git = URL(fileURLWithPath: link.dropFirst(8).trimmingCharacters(in: .newlines))
             let head = (try? String(contentsOf: git.appendingPathComponent("HEAD"), encoding: .utf8)) ?? ""

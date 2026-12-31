@@ -143,6 +143,7 @@ final class RunnerAdvertisement {
         let id: String
         let name: String
         let state: String
+        var role: String?
     }
     struct Update: Decodable, Sendable {
         let pin: String
@@ -152,6 +153,9 @@ final class RunnerAdvertisement {
         let expired: Bool?
         let engines: [String]?
         let problem: String?
+        /// An admin on another Mac changed what is on, or how this Mac sleeps.
+        var applied: Bool?
+        var display: String?
     }
     @Published var clients: [Client] = []
     @Published var address = ""
@@ -163,6 +167,9 @@ final class RunnerAdvertisement {
     @Published private(set) var confirmed: Set<RelayDestination> = []
     @Published var invitation = ""
     @Published var copied = false
+    /// What paired Macs are told about this app, and what an admin there may set.
+    var about: () -> [String: String] = { [:] }
+    var setDisplay: (DisplayPolicy) -> Void = { _ in }
     private let service = RunnerAdvertisement()
     private var input: FileHandle?
     private var helper: Process?
@@ -179,6 +186,11 @@ final class RunnerAdvertisement {
     private func share(_ next: Set<RelayDestination>) {
         sharing = next
         send("share", id: next.map(\.rawValue).sorted().joined(separator: ","))
+    }
+
+    /// Turned on by the person. The last one is also where `mbt test` runs here.
+    func accept(_ environment: RelayDestination) {
+        do { try environment.save(); start(environment: environment) } catch { problem = error.localizedDescription }
     }
 
     func start(environment: RelayDestination) {
@@ -249,6 +261,7 @@ final class RunnerAdvertisement {
                 }
                 try service.start(host: host, port: update.port, pin: update.pin, interface: interface)
                 address = "\(host):\(update.port)"
+                describe()
                 assertion = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled],
                                                                    reason: "Hosting Mac Build Tools tests")
             } catch {
@@ -260,6 +273,8 @@ final class RunnerAdvertisement {
         clients = update.clients
         if let engines = update.engines { confirmed = Set(engines.compactMap(RelayDestination.init)) }
         if let text = update.problem { problem = text; sharing = confirmed }
+        if update.applied == true { sharing = confirmed }
+        if let display = DisplayPolicy.allCases.first(where: { $0.key == update.display }) { setDisplay(display) }
         if update.expired == true { clearInvitation() }
         if let value = update.invitation {
             clearInvitation()
@@ -300,6 +315,11 @@ final class RunnerAdvertisement {
             problem = "Runner unavailable."
             stop()
         }
+    }
+
+    func describe() {
+        guard input != nil, let data = try? JSONEncoder().encode(about()) else { return }
+        send("app", id: String(decoding: data, as: UTF8.self))
     }
 
     func stop() {

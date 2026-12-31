@@ -269,7 +269,7 @@ class LiveMobileTests(unittest.TestCase):
                 test "$(/usr/sbin/sysctl -n kern.hv_vmm_present)" = 1
                 /usr/bin/xcodebuild test -project DesktopProbe.xcodeproj -scheme MobileProbe \
                     -destination "platform=iOS Simulator,name=iPhone 18 Pro" -parallel-testing-enabled NO \
-                    -derivedDataPath "$PWD/GuestBuild" -resultBundlePath "$CASCADE_TEST_RESULTS"
+                    -derivedDataPath "$PWD/GuestBuild" -resultBundlePath "$TESTRELAY_TEST_RESULTS"
             '''
             run = subprocess.run([cli, "vm", "run", "--image", image, "--timeout", "1800",
                                   "--report", "--", "/bin/zsh", "-fc", command], cwd=root, text=True,

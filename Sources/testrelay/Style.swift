@@ -24,12 +24,12 @@ struct PageHeader<Actions: View>: View {
                     .help("Back").accessibilityLabel("Back").keyboardShortcut("[", modifiers: .command)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 22, weight: .bold)).lineLimit(1).truncationMode(.middle)
+                Text(title).font(.system(size: 20, weight: .bold)).lineLimit(1).truncationMode(.middle)
                 Text(detail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 12)
             HStack(spacing: 10) { actions }.fixedSize()
-        }.controlSize(.large).padding(.horizontal, 28).padding(.vertical, 16)
+        }.controlSize(.large).padding(.horizontal, 26).padding(.vertical, 16)
     }
 }
 
@@ -38,7 +38,7 @@ struct PageScroll<Content: View>: View {
     @ViewBuilder let content: Content
     var body: some View {
         ScrollView {
-            content.padding(.horizontal, 28).padding(.vertical, 20).frame(maxWidth: .infinity, alignment: .leading)
+            content.padding(.horizontal, 26).padding(.vertical, 20).frame(maxWidth: .infinity, alignment: .leading)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

@@ -132,7 +132,7 @@ enum RelayDestination: String, CaseIterable {
 }
 
 struct Dashboard: View {
-    enum Page: Hashable { case cache, project(String), tests(RelayDestination), run(String), session(UUID), settings }
+    enum Page: Hashable { case here(MacTab), mac(String, MacTab), project(String), run(String), session(UUID), settings }
 
     @ObservedObject var runner = NetworkRunner()
     @ObservedObject var power = HostPower()
@@ -142,9 +142,13 @@ struct Dashboard: View {
     @ObservedObject var macs = PairedMacs()
     @ObservedObject var library = VMImages()
     @ObservedObject var mac = IsolatedMac(exclusive: true)
+    @ObservedObject var projects = RemoteProjects()
+    @ObservedObject var request = PageRequest()
     var openSession: (Activity) -> Void = { _ in }
-    @AppStorage("showBuildCache") private var showCache = true
-    @State var destination = RelayDestination.load()
+    var reports: [String: HostReport] = [:]
+    @State private var pairing = false
+    /// The last run that took a Projects page's place. Going back to the page stays there.
+    @State private var opened: String?
     @State var page: Page?
     @StateObject private var installer = Console()
     @State private var status: TartStatus?
@@ -156,84 +160,73 @@ struct Dashboard: View {
     @State private var fullForVM = false
 
     /// The VM has the whole display.
-    private var alone: Bool { full && mac.busy && current == .tests(.tart) }
+    private var alone: Bool { full && mac.busy && current == .here(.tart) }
 
     static let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-    private var current: Page { page ?? (showCache ? .cache : .tests(destination)) }
+    private var current: Page { page ?? start }
+    /// The Mac that runs the projects, once there is one.
+    private var start: Page { macs.macs.first.map { .mac($0.id, .projects) } ?? .here(.projects) }
     private var busy: Bool { copying || (installer.running && operation != "status") }
 
-    private func go(_ next: Page) {
-        page = next
-        switch next {
-        case .cache, .project: showCache = true
-        case .tests, .run, .session: showCache = false
-        case .settings: break
+    /// The page something outside the window asked for.
+    private func answer() {
+        guard let next = request.page else { return }
+        request.page = nil
+        Task {
+            if case .run = next { await store.load() }
+            go(next)
         }
     }
 
+    private func go(_ next: Page) { page = next }
+
     // MARK: Sidebar
 
-    private func item(_ title: String, detail: String = "", symbol: String, tint: Color? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func item(_ title: String, detail: String = "", ready: Bool = false, symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 9) {
-                Image(systemName: symbol).frame(width: 18).foregroundStyle(tint ?? (selected ? Color.accentColor : .primary))
+                Image(systemName: symbol).frame(width: 18).foregroundStyle(selected ? Color.accentColor : .secondary)
                 Text(title).fontWeight(selected ? .semibold : .regular).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
+                if ready { Dot(color: .ready) }
                 if !detail.isEmpty { Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
             }
             .padding(.horizontal, 10).frame(height: 32)
             .background(selected ? Color.primary.opacity(0.09) : .clear, in: .rect(cornerRadius: 7))
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : []).accessibilityValue(ready ? "Ready" : detail)
     }
 
-    private func finished(_ run: TestRun) -> some View {
-        let outcome = run.outcome(alive: false)
-        let symbol = outcome == .passed ? "checkmark" : outcome == .failed ? "xmark" : "stop.fill"
-        return item(run.scheme, detail: run.started.formatted(.relative(presentation: .numeric, unitsStyle: .narrow)), symbol: symbol,
-                    tint: outcome == .passed ? .ready : outcome == .failed ? .red : .secondary,
-                    selected: current == .run(run.id)) { go(.run(run.id)) }
-            .help("\(run.summary(alive: false)), \(run.origin)")
-            .accessibilityHint(run.summary(alive: false))
-    }
-
-    private func heading(_ text: String) -> some View {
-        Text(text).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-            .padding(.leading, 10).padding(.top, 18).padding(.bottom, 2).accessibilityAddTraits(.isHeader)
+    /// The Mac a page belongs to. Nil is this one.
+    private var shown: String? {
+        switch current {
+        case .mac(let name, _): name
+        case .run(let id): store.runs.first { $0.id == id }?.host
+        default: nil
+        }
     }
 
     private var sidebar: some View {
         let running = store.running
-        // The VM opened here is on the Tart VM page.
-        let jobs = monitor.jobs.filter { $0.kind != .guest || $0.pid != getpid() }
         return VStack(alignment: .leading, spacing: 2) {
-            item("Build Cache", symbol: "square.stack.3d.up", selected: current == .cache) { go(.cache) }.disabled(busy)
-            ForEach(RelayDestination.allCases, id: \.self) { place in
-                item(place.label, detail: place == .tart && mac.busy ? "Running" : runner.sharing.contains(place) ? "On" : "", symbol: place.symbol,
-                     selected: current == .tests(place)) { go(.tests(place)) }.disabled(busy)
-            }
+            Text("Macs").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                .padding(.leading, 10).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
+            item("This Mac", detail: mac.busy ? "VM open" : "", ready: runner.active && !mac.busy, symbol: "laptopcomputer",
+                 selected: current != .settings && shown == nil) { go(.here(.projects)) }.disabled(busy)
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
-                    if !running.isEmpty || !jobs.isEmpty {
-                        heading("Running")
-                        ForEach(running) { run in
-                            item(run.scheme, detail: run.place, symbol: "checklist", selected: current == .run(run.id)) { go(.run(run.id)) }
-                        }
-                        ForEach(jobs) { job in
-                            item(job.project, symbol: job.kind.icon, selected: current == .session(job.id)) { go(.session(job.id)) }
-                        }
+                    ForEach(macs.macs) { mac in
+                        let status = macs.status(mac, running: running)
+                        item(mac.id, detail: status == "Ready" ? "" : status, ready: status == "Ready", symbol: "macmini", selected: shown == mac.id) { go(.mac(mac.id, .projects)) }
                     }
-                    if !store.finished.isEmpty {
-                        heading("Finished")
-                        LazyVStack(alignment: .leading, spacing: 2) { ForEach(store.finished) { finished($0) } }
-                    }
+                    item("Add Mac", symbol: "plus", selected: false) { pairing = true }
                 }
             }.scrollBounceBehavior(.basedOnSize)
             Spacer(minLength: 0)
             item("Settings", symbol: "gearshape", selected: current == .settings) { go(.settings) }.disabled(busy)
         }
         // Clear of the window's own buttons, which stand over the sidebar.
-        .padding(.top, 50).padding([.horizontal, .bottom], 10).frame(width: 210)
+        .padding(.top, 50).padding([.horizontal, .bottom], 10).frame(width: 224)
         .background(SidebarMaterial())
     }
 
@@ -242,32 +235,58 @@ struct Dashboard: View {
     @ViewBuilder private var content: some View {
         let sessions = monitor.jobs
         switch current {
-        case .cache:
-            BuildCachePanel(cache: cache) { go(.project($0)) }
+        case .here(let tab): here(tab)
         case .project(let path) where cache.projects.contains(path):
-            ProjectBranches(path: path, cache: cache) { go(.cache) }
+            ProjectBranches(path: path, cache: cache) { go(.here(.cache)) }
         case .project:
-            BuildCachePanel(cache: cache) { go(.project($0)) }
+            here(.cache)
         case .run(let id) where store.runs.contains { $0.id == id }:
-            if let run = store.runs.first(where: { $0.id == id }) { RunPage(run: run, store: store, runner: runner) { go(.tests(run.environment)) }.id(id) }
+            if let run = store.runs.first(where: { $0.id == id }), run.isApp {
+                AppPage(run: run, store: store, runner: runner) { go(run.host.map { .mac($0, .projects) } ?? .here(.projects)) }.id(id)
+            } else if let run = store.runs.first(where: { $0.id == id }) { RunPage(run: run, store: store, runner: runner) { go(run.host.map { .mac($0, .projects) } ?? .here(run.environment == .tart ? .tart : .projects)) }.id(id) }
         case .session(let id) where sessions.contains { $0.id == id }:
             if let job = sessions.first(where: { $0.id == id }) {
                 SessionPage(job: job, monitor: monitor) { openSession(job) }.id(id)
             }
+        case .mac(let name, let tab) where macs.macs.contains { $0.id == name }:
+            MacPage(name: name, tab: tab, choose: { go(.mac(name, $0)) }, macs: macs, store: store, runner: runner, projects: projects,
+                    open: { go(.run($0.id)) }, report: reports[name]).id(name)
         case .settings:
             HostSettings(runner: runner, power: power, macs: macs, store: store)
-        case .tests(let place):
-            tests(place)
-        case .run, .session:
-            tests(destination)
+        case .run, .session, .mac: here(.projects)
         }
     }
 
-    private func tests(_ place: RelayDestination) -> some View {
-        TestRunnerPanel(environment: place, runner: runner, power: power, store: store, installer: installer, library: library, mac: mac,
-                        destination: $destination, status: $status, operation: $operation, copying: $copying,
-                        alone: alone, fullScreen: { fullForVM = !full; window?.toggleFullScreen(nil) }) { go(.run($0.id)) }
-            .id(place)
+    /// This Mac, laid out as a paired one is.
+    private func here(_ tab: MacTab) -> some View {
+        VStack(spacing: 0) {
+            if !alone {
+                PageHeader(title: "This Mac", detail: accepting) {
+                    Text("Accept work").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Toggle("Accept work", isOn: Binding(get: { !runner.sharing.isEmpty }, set: { if $0 { runner.accept(.mac) } else { runner.stop() } }))
+                        .toggleStyle(.switch).labelsHidden().controlSize(.regular).disabled(runner.stopping || copying)
+                        .help("Let your other Macs run their projects here. Pair them in Settings.")
+                }
+                Divider()
+                MacTabs(selected: tab) { go(.here($0)) }.disabled(busy)
+            }
+            if tab == .cache {
+                BuildCachePanel(cache: cache) { go(.project($0)) }
+            } else {
+                TestRunnerPanel(environment: tab == .tart ? .tart : .mac, runner: runner, power: power, store: store, installer: installer, library: library, mac: mac,
+                                projects: projects, status: $status, operation: $operation, copying: $copying,
+                                alone: alone, fullScreen: { fullForVM = !full; window?.toggleFullScreen(nil) }, invite: { go(.settings) }) { go(.run($0.id)) }
+                    .id(tab)
+            }
+        }
+    }
+
+    private var accepting: String {
+        if runner.stopping { return "Turning off…" }
+        if runner.sharing.isEmpty { return "Only your own work runs here" }
+        if runner.address.isEmpty { return "Turning on…" }
+        let working = runner.clients.filter { $0.state != "Ready" }
+        return working.isEmpty ? "Other Macs can run their projects here, at \(runner.address)" : "Working for " + working.map(\.name).joined(separator: ", ")
     }
 
     var body: some View {
@@ -282,7 +301,17 @@ struct Dashboard: View {
         .ignoresSafeArea(edges: alone ? [] : .top)
         .frame(minWidth: 850, minHeight: 590)
         .background(WindowReader { window = $0 })
-        .onAppear { store.refresh(); macs.refresh() }
+        .sheet(isPresented: $pairing) { PairSheet(macs: macs) }
+        .onAppear { store.refresh(); macs.refresh(); answer() }
+        .onChange(of: request.page) { answer() }
+        .onChange(of: store.runs) {
+            projects.seed(store.runs)
+            // What was started on a Projects page takes its place.
+            if case .mac(_, .projects) = current, let run = store.running.first(where: { projects.starting.values.contains($0.pid) }), run.id != opened {
+                opened = run.id
+                go(.run(run.id))
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { if $0.object as? NSWindow === window { full = true } }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) {
             if $0.object as? NSWindow === window { full = false; fullForVM = false }
@@ -296,6 +325,12 @@ struct Dashboard: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in installer.cancel() }
     }
+}
+
+/// A page asked for from outside the window, as `mbt run --show` does.
+@MainActor
+final class PageRequest: ObservableObject {
+    @Published var page: Dashboard.Page?
 }
 
 private struct SidebarMaterial: NSViewRepresentable {
@@ -330,6 +365,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let power = HostPower()
     private let cache = BuildCacheMonitor()
     private let mac = IsolatedMac(exclusive: true)
+    private let projects = RemoteProjects()
+    private let request = PageRequest()
+    private let store = RunStore()
+    private let macs = PairedMacs()
     private var termination: DispatchSourceSignal?
     var displayOverride: DisplayPolicy?
     var menuOnly = false
@@ -379,6 +418,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if !previewOnly {
             power.start(override: displayOverride)
+            runner.about = { [power] in
+                ["version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
+                 "display": power.policy.key, "login": power.login == .enabled ? "on" : "off"]
+            }
+            runner.setDisplay = { [power] in if power.policy != $0 { power.set($0) } }
+            power.changed = { [runner] in runner.describe() }
             updater.busy = { [weak self] in
                 guard let self else { return true }
                 return self.runner.clients.contains { $0.state != "Ready" } || self.cache.checking
@@ -387,6 +432,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             updater.start()
         }
         cache.start()
+        // A new worktree gets the project's Xcode scheme soon after it is made.
+        Task { [projects] in
+            while true { projects.refresh(); try? await Task.sleep(for: .seconds(20)) }
+        }
         // Quit in full, so an open VM's copy is deleted. A handler, unlike SIG_IGN, is not passed on to helpers.
         signal(SIGTERM, { _ in })
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
@@ -394,10 +443,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         source.setEventHandler { RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } } }
         source.resume()
         termination = source
-        menuBar = MenuBar(desktop: desktop, runner: runner) { [weak self] in self?.showDashboard() }
+        menuBar = MenuBar(desktop: desktop, runner: runner, sent: .init(projects: projects, macs: macs, store: store, cache: cache), show: { [weak self] page in
+            self?.request.page = page
+            self?.showDashboard()
+        }) { [weak self] in self?.showDashboard() }
         if previewOnly {
             desktop.open(extended: extended, unitPreview: unitPreview)
         } else if !menuOnly { showDashboard() }
+    }
+
+    /// mac-build-tools://run/ID opens that run's page. It starts nothing.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first(where: { $0.scheme == "mac-build-tools" && $0.host() == "run" }),
+              let id = UUID(uuidString: url.lastPathComponent) else { return }
+        request.page = .run(id.uuidString)
+        showDashboard()
     }
 
     func showDashboard() {
@@ -412,7 +472,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func makeDashboard() -> NSWindow {
-        let view = Dashboard(runner: runner, power: power, cache: cache, monitor: menuBar?.monitor ?? ActivityMonitor(), mac: mac,
+        let view = Dashboard(runner: runner, power: power, cache: cache, monitor: menuBar?.monitor ?? ActivityMonitor(), store: store, macs: macs, mac: mac,
+                             projects: projects, request: request,
                              openSession: { [weak self] in self?.menuBar?.windows.show($0) })
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.title = "Mac Build Tools"

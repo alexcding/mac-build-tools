@@ -122,8 +122,28 @@ private var processStart: Double {
         "/src/Orbit.xcworkspace": .init(packages: 18, worktrees: [tree("onboarding-v2", .ready, 0.3), tree("release-4.2", .differs(["alpha", "beta"]), 0), tree("sync-engine", .ready, 1), tree("tidy-settings", .waiting, 0)])
     ], usage: .init(bytes: 3_435_973_837, snapshots: 3, report: .init(hits: 34, misses: 2, mapped: false), prepared: 12))
 
+    try record("OPEN", ["kind": "app", "opened": true, "scheme": "Cascade", "path": "/src/fix-sidebar/Cascade.xcodeproj", "branch": "fix-sidebar", "host": "mini",
+                        "started": processStart, "pid": getpid(), "phase": "Open"], in: folder)
+    try record("BUILD", ["kind": "app", "scheme": "Cascade", "path": "/src/Cascade.xcodeproj", "host": "mini",
+                         "started": processStart, "pid": getpid(), "phase": "Building", "now": "Compiling Cascade"], in: folder)
+    await store.load()
+    // The live window is a file the run replaces.
+    let window = NSImage(size: NSSize(width: 1200, height: 760), flipped: false) { NSColor.systemTeal.setFill(); $0.fill(); return true }
+    try window.tiffRepresentation.flatMap(NSBitmapImageRep.init)?.representation(using: .jpeg, properties: [:])?.write(to: folder.appendingPathComponent("OPEN.jpg"))
+    let sent = RemoteProjects(defaults: nil, projects: [
+        .init(path: "/src/Cascade.xcodeproj", worktree: "/src/fix-sidebar/Cascade.xcodeproj", scheme: "Cascade", server: "mini"),
+        .init(path: "/src/Orbit.xcworkspace")
+    ], choices: [
+        "/src/Cascade.xcodeproj": .init(places: [.init(path: "/src/Cascade.xcodeproj", branch: "main"), .init(path: "/src/fix-sidebar/Cascade.xcodeproj", branch: "fix-sidebar")], schemes: ["Cascade", "CascadeUI"]),
+        "/src/Orbit.xcworkspace": .init(places: [.init(path: "/src/Orbit.xcworkspace", branch: "main")], schemes: ["Orbit"])
+    ])
+    let noProjects = RemoteProjects(defaults: nil)
+
     let empty = RunStore(directory: tmp.appendingPathComponent("None")), none = BuildCacheMonitor(statuses: [:], usage: .init())
-    let pages: [(String, Dashboard.Page)] = [("empty-cache", .cache), ("empty-mac", .tests(.mac)), ("empty-tart", .tests(.tart)), ("cache", .cache), ("settings", .settings), ("branches", .project("/src/Orbit.xcworkspace")), ("runner", .tests(.mac)), ("tart", .tests(.tart)),
+    let pages: [(String, Dashboard.Page)] = [("empty-mini", .mac("mini", .projects)), ("mini", .mac("mini", .projects)), ("mini-cache", .mac("mini", .cache)), ("mini-tart", .mac("mini", .tart)),
+                                             ("mini-tester", .mac("mini", .cache)), ("app-open", .run("OPEN")), ("app-building", .run("BUILD")),
+                                             ("empty-mac", .here(.projects)), ("mac", .here(.projects)), ("empty-cache", .here(.cache)), ("cache", .here(.cache)),
+                                             ("empty-tart", .here(.tart)), ("tart", .here(.tart)), ("settings", .settings), ("branches", .project("/src/Orbit.xcworkspace")),
                                              ("watch", .run("LIVE")), ("failed", .run("B"))]
     func disk(_ name: String, mac: Bool = false, ios: Bool = false) -> VMImage {
         .init(name: name + ".nosync", path: "/vm/" + name, bytes: 33_000_000_000, ios: ios, mac: mac, iosTests: ios,
@@ -139,9 +159,28 @@ private var processStart: Double {
         try renderer.nsImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init)?.representation(using: .png, properties: [:])?
             .write(to: URL(fileURLWithPath: "\(output)/tart-art.png"))
     }
+    let bar = MenuBar(desktop: VirtualDesktop(), sent: .init(projects: sent, macs: PairedMacs(directory: peers), store: store, cache: cache),
+                      running: { store.running }, open: {})
+    bar.menuNeedsUpdate(bar.menu)
+    #expect(bar.menu.items.prefix(7).map(\.title) == ["mini", "Cascade", "Orbit", "Cascade", "", "This Mac", "Build Cache"] && bar.menu.items.last?.title == "Quit")
+    let rows = bar.menu.items.compactMap { $0.view as? ProjectRow }
+    #expect(rows.map(\.titles) == [["Show Window", "Stop"], ["Run on mini", "Test on mini"], ["Show Window", "Stop"]])
+    // One from another branch has a row of its own, there and in the window.
+    #expect(sent.others(store.running, on: "mini", beside: sent.projects).map(\.id) == ["BUILD"])
+    if let output = ProcessInfo.processInfo.environment["TESTRELAY_PAGES"] {
+        for (index, row) in rows.enumerated() {
+            row.layoutSubtreeIfNeeded()
+            let rep = try #require(row.bitmapImageRepForCachingDisplay(in: row.bounds))
+            row.cacheDisplay(in: row.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(output)/row\(index).png"))
+        }
+    }
+    let unset = MenuBar(desktop: VirtualDesktop(), sent: .init(projects: noProjects, macs: PairedMacs(directory: peers), store: store, cache: none), running: { [] }, open: {})
+    unset.menuNeedsUpdate(unset.menu)
+    #expect(unset.menu.items[1].title == "Add a Project…")
     for (name, page) in pages {
         for (suffix, size, look) in [("", CGSize(width: 1120, height: 740), NSAppearance.Name.aqua), ("-small", CGSize(width: 850, height: 590), .darkAqua)] {
-            let view = NSHostingView(rootView: Dashboard(cache: name.hasPrefix("empty") ? none : cache, store: name.hasPrefix("empty") ? empty : store, macs: PairedMacs(directory: peers), library: library, destination: .mac, page: page))
+            let view = NSHostingView(rootView: Dashboard(cache: name.hasPrefix("empty") ? none : cache, store: name.hasPrefix("empty") ? empty : store, macs: PairedMacs(directory: peers), library: library, projects: name.hasPrefix("empty") ? noProjects : sent, reports: ["mini": try report(name == "mini-tester" ? "tester" : "admin")], page: page))
             view.appearance = NSAppearance(named: look)
             view.frame = CGRect(origin: .zero, size: size)
             view.layoutSubtreeIfNeeded()
@@ -155,6 +194,60 @@ private var processStart: Double {
             try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(output)/\(name)\(suffix).png"))
         }
     }
+}
+
+private func report(_ role: String) throws -> HostReport {
+    let now = Date().timeIntervalSince1970
+    let value: [String: Any] = [
+        "role": role, "environments": ["mac", "tart"], "name": "ignored", "version": 1,
+        "options": ["jobs": 3, "mirror": true, "cache": false, "storageGB": 20, "wait": true],
+        "machine": ["chip": "Apple M4", "model": "Mac16,10", "cores": 10, "memory": 17_179_869_184, "memoryFree": 1_200_000_000, "macOS": "27.3",
+                    "xcode": "27.3", "disk": 494_000_000_000, "diskFree": 121_000_000_000, "load": 3.4, "started": now - 500_000, "build": ""],
+        "active": [["state": "Testing", "engine": "mac", "yours": true]], "app": ["version": "0.3.3", "display": "computer", "login": "on"],
+        "images": [["name": "macOS", "bytes": 33_000_000_000, "ready": true], ["name": "iOS", "bytes": 0, "ready": false]],
+        "storage": ["bytes": 3_100_000_000, "projects": 1],
+        "runs": [["scheme": "Cascade", "engine": "mac", "phase": "Testing", "started": now - 60, "ended": NSNull(), "code": NSNull(), "stopped": false, "passed": 12, "failed": 0],
+                 ["scheme": "Orbit", "engine": "tart", "phase": "Finished", "started": now - 4000, "ended": now - 3600, "code": 65, "stopped": false, "passed": 40, "failed": 2]]
+    ].merging(role == "admin" ? ["changes": [["at": now - 90, "who": "Studio", "what": "jobs = 3, cache = off"]]] : [:]) { $1 }
+    return try JSONDecoder().decode(HostReport.self, from: JSONSerialization.data(withJSONObject: value))
+}
+
+@Test @MainActor func testsGoToTheServerSwitchedOn() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let peers = root.appendingPathComponent("Runners"), file = root.appendingPathComponent("default-server")
+    try FileManager.default.createDirectory(at: peers, withIntermediateDirectories: true)
+    for name in ["mini", "studio"] { try Data("{\"pin\":\"abc\"}".utf8).write(to: peers.appendingPathComponent(name + ".json")) }
+    let macs = PairedMacs(directory: peers)
+    #expect(macs.chosen == nil)
+    macs.choose("mini")
+    macs.choose("studio")
+    #expect(try macs.chosen == "studio" && String(contentsOf: file, encoding: .utf8) == "studio")
+    macs.choose(nil)
+    #expect(macs.chosen == nil && !FileManager.default.fileExists(atPath: file.path))
+}
+
+@Test func onlyTheRunsOwnWindowsAreInAPicture() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let real = try #require(realpath(folder.path, nil).map { p in defer { free(p) }; return String(cString: p) })
+    #expect(AppPicture.inside(real + "/App.app/Contents/MacOS/App", folder.path))
+    #expect(!AppPicture.inside(real + "-other/App", folder.path) && !AppPicture.inside("/usr/bin/true", folder.path))
+    #expect(!AppPicture.inside(nil, folder.path) && !AppPicture.inside("/usr/bin/true", "/"))
+    #expect(AppPicture.executable(getpid()) != nil)
+    let screens = [CGRect(x: 0, y: 0, width: 1000, height: 800), CGRect(x: 1000, y: 0, width: 1000, height: 800)]
+    let two = try #require(AppPicture.area([CGRect(x: 1100, y: 50, width: 300, height: 200), CGRect(x: 1300, y: 100, width: 300, height: 300)], displays: screens))
+    #expect(two.display == 1 && two.rect == CGRect(x: 100, y: 50, width: 500, height: 350))
+    #expect(AppPicture.area([], displays: screens) == nil)
+}
+
+@Test func reportsKeepWorkingAcrossVersions() throws {
+    #expect(try report("admin").manages && !report("tester").manages)
+    #expect(try report("tester").changes == nil)
+    #expect(RunnerRole(rawValue: "owner") == nil)
+    let bare = try JSONDecoder().decode(HostReport.self, from: Data(#"{"role":"viewer","options":{"jobs":4,"later":1},"environments":["mac"],"machine":{}}"#.utf8))
+    #expect(bare.options.jobs == 4 && bare.options.cache && bare.runs.isEmpty && bare.storage == nil)
 }
 
 @Test func previewsWaitForTheDesktop() throws {

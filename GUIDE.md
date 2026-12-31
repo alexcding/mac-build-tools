@@ -18,13 +18,13 @@ optional mode works from the CLI.
 
 ## Build Cache
 
-Choose **Build Cache** in the sidebar for Swift package snapshots, compiler
+Select **This Mac**, then **Build Cache**, for Swift package snapshots, compiler
 settings and storage usage. See [Build Cache](README.md#build-cache) for direct
-Xcode setup and CI commands. Choose **This Mac** or **Tart VM** for the environments below.
+Xcode setup and CI commands. Its **Projects** and **Tart VM** tabs have the environments below.
 
 ## Disposable Locations
 
-Choose **This Mac** to see the folders a local test run uses. **Created
+Choose **Test Folders** on **This Mac** to see the folders a local test run uses. **Created
 fresh** means each run starts with an empty location, including Derived Data,
 package caches and build products. **Test run** stands for the private folder
 created for that run. Xcode and returned test results are kept.
@@ -58,7 +58,7 @@ entries and Mac Build Tools's private network settings are rejected.
 ## Network test runner
 
 Use a spare Mac as a [native Xcode test runner](NETWORK-RUNNER.md).
-Turn on **Tests from other Macs** on **This Mac** or **Tart VM**. Use
+Turn on **Accept work** on **This Mac**. Use
 `mbt hosts`, `mbt pair mini` and `mbt test --host mini`
 on the sender. **This Mac** supports macOS tests only. iOS tests require a
 disposable Tart VM with a prepared iOS template.
@@ -220,7 +220,7 @@ Use the Dock to bring a tool forward or restore it. Drag a title bar to move
 a window, double-click to zoom, or drag its lower-right corner to resize it.
 The desktop limits windows to the area above the Dock.
 
-Choose **Resolution** from the menu bar popover or **View → Resolution**,
+Choose **Resolution** from the menu bar icon or **View → Resolution**,
 or use the size menu at the bottom of the viewer. **Fit Window** follows the
 available space. Fixed sizes from 1024 × 768 to 2560 × 1440 scale the desktop
 to fit with its aspect ratio intact. Changing this size affects only the

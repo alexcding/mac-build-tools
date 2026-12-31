@@ -22,7 +22,7 @@ Scripts/build-unit-probe.sh "$app/Contents/PlugIns"
 mkdir "$app/Contents/Resources/Probe"
 cp -R Examples/Probe/{App,UITests,DesktopProbe.xcodeproj} "$app/Contents/Resources/Probe/"
 mkdir "$app/Contents/Resources/Scripts"
-cp Scripts/{network,disposable,runner_host,runner_wire,runner_locations,runner_jobs,runner_records}.py "$app/Contents/Resources/Scripts/"
+cp Scripts/{network,disposable,runner_host,runner_wire,runner_locations,runner_jobs,runner_records,runner_options,runner_mirror,runner_pictures,simulator}.py "$app/Contents/Resources/Scripts/"
 cp Scripts/{vm_cli,vm_run,vm_setup,prepare_image,ui_image,compact_image,vm_probe,runtime_image,vm_agent,guest_ui}.py \
     Scripts/{VMOverlay,GuestDesktop}.swift "$app/Contents/Resources/Scripts/"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -35,9 +35,11 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>testrelay</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
-<key>CFBundleShortVersionString</key><string>0.3.2</string>
-<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>0.3.3</string>
+<key>CFBundleVersion</key><string>4</string>
 <key>SUPublicEDKey</key><string>s1sIo61wu5u5Nt5Uh4lZ+U9agpNBNxGNrj/bUyMYyAQ=</string>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>org.testrelay.desktop</string>
+<key>CFBundleURLSchemes</key><array><string>mac-build-tools</string></array></dict></array>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSLocalNetworkUsageDescription</key><string>Advertise this Mac as a test runner and discover nearby Mac Build Tools runners you can pair with.</string>

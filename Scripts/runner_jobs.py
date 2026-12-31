@@ -4,7 +4,9 @@ import gzip
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -12,9 +14,13 @@ import sys
 import subprocess as sp
 import tarfile
 import tempfile
+import threading
 import time
+from xml.etree import ElementTree
 
 import runner_locations as locations
+import runner_pictures as pictures
+import simulator
 
 MAX_PROJECT = 512 << 20
 MAX_RESULT = 128 << 20
@@ -116,6 +122,8 @@ def validate(job):
     if (path.is_absolute() or ".." in path.parts or path.suffix not in (".xcodeproj", ".xcworkspace")
             or not job["scheme"].strip()):
         raise ValueError("Use a relative Xcode project or workspace and a scheme.")
+    if "," in job["ios"]:
+        raise ValueError("Use a single iOS device model.")
     if job["os"] and (not job["ios"] or not re.fullmatch(r"\d+(?:\.\d+){0,2}", job["os"])):
         raise ValueError("Use a numeric runtime version with --ios.")
 
@@ -146,26 +154,28 @@ def environment(paths):
     return env
 
 
-def validate_engine(job, engine):
+def xcode_arguments(job, paths, *, count=2, compiled=None, device=None, action="test"):
+    """device is the simulator made for an iOS job. One is never picked by name, which could be the owner's."""
     validate(job)
-    if job["ios"] and engine not in (None, "tart"):
-        raise ValueError("iOS tests require Tart VM. A Mac’s own desktop only runs macOS tests.")
-
-
-def xcode_arguments(job, paths):
-    validate_engine(job, "mac")
+    if bool(job["ios"]) != bool(device):
+        raise ValueError("An iOS test needs a simulator of its own.")
     project = job["project"]
     kind = "-project" if project.endswith(".xcodeproj") else "-workspace"
-    args = ["/usr/bin/xcodebuild", "test", kind, project, "-scheme", job["scheme"],
-            "-destination", "platform=macOS", "-parallel-testing-enabled", "NO", "-jobs", "2",
+    args = ["/usr/bin/xcodebuild", action, kind, project, "-scheme", job["scheme"],
+            "-destination", f"platform=iOS Simulator,id={device}" if device else "platform=macOS", "-jobs", str(count),
             "-derivedDataPath", str(paths.derived),
             "-clonedSourcePackagesDirPath", str(paths.checkouts),
-            "-packageCachePath", str(paths.packages), "-disablePackageRepositoryCache",
-            "-resultBundlePath", str(paths.root / RESULT)]
+            "-packageCachePath", str(paths.packages), "-disablePackageRepositoryCache"]
+    if action == "test":
+        args += ["-parallel-testing-enabled", "NO", "-resultBundlePath", str(paths.root / RESULT)]
     if job["plan"]:
         args += ["-testPlan", job["plan"]]
-    args.extend(f"{key}={path}" for key, path in paths.settings().items())
-    args.extend(SIGNING)
+    settings = paths.settings()
+    if compiled:
+        settings.update(COMPILATION_CACHE_ENABLE_CACHING="YES", COMPILATION_CACHE_CAS_PATH=compiled)
+    args.extend(f"{key}={path}" for key, path in settings.items())
+    if not device:
+        args.extend(SIGNING)
     return args
 
 
@@ -178,19 +188,17 @@ def guest_image(ios):
     return folder
 
 
-def guest_command(job):
+def guest_command(job, count=2):
     import vm_run
     validate(job)
     destination = "platform=macOS"
     if job["ios"]:
-        if "," in job["ios"]:
-            raise ValueError("Use a single iOS device model.")
         destination = "platform=iOS Simulator,name=" + job["ios"]
         if job["os"]:
             destination += ",OS=" + job["os"]
     kind = "-project" if job["project"].endswith(".xcodeproj") else "-workspace"
     args = ["/usr/bin/xcodebuild", "test", kind, job["project"], "-scheme", job["scheme"],
-            "-destination", destination, "-parallel-testing-enabled", "NO", "-jobs", "2",
+            "-destination", destination, "-parallel-testing-enabled", "NO", "-jobs", str(count),
             "-derivedDataPath", vm_run.ROOT + "/DerivedData",
             "-resultBundlePath", vm_run.ROOT + "/" + RESULT]
     if job["plan"]:
@@ -208,7 +216,7 @@ def guest_worker(job):
     import vm_setup
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     threading.Thread(target=vm_cli.watch, args=(0,), daemon=True).start()
-    command = guest_command(job)
+    command = guest_command(job, int(os.environ.get("TESTRELAY_JOBS", "2")))
     image = guest_image(job["ios"])
     vm_setup.configure_tart()
     root = Path.cwd().parent
@@ -287,6 +295,85 @@ def run_child(args, root, env, cancelled, limit=1800, *, tart=False, watch=None)
         return (child.returncode if child.returncode >= 0 else 128 - child.returncode), output
 
 
+def launch(project, container, scheme, products):
+    """The built app the scheme runs, with the arguments and environment the scheme gives it."""
+    schemes = [file for file in project.glob("**/xcshareddata/xcschemes/*.xcscheme") if file.stem == scheme]
+    schemes.sort(key=lambda file: not file.is_relative_to(container))
+    name, arguments, values = None, [], {}
+    if schemes:
+        action = ElementTree.parse(schemes[0]).getroot().find("LaunchAction")
+        if action is not None:
+            target = action.find("BuildableProductRunnable/BuildableReference")
+            name = target.get("BuildableName") if target is not None else None
+
+            def expand(text):
+                return re.sub(r"\$[({](?:SRCROOT|PROJECT_DIR)[)}]", lambda _: str(container.parent), text)
+
+            for item in action.iterfind("CommandLineArguments/CommandLineArgument"):
+                if item.get("isEnabled") == "YES":
+                    arguments += shlex.split(expand(item.get("argument", "")))
+            for item in action.iterfind("EnvironmentVariables/EnvironmentVariable"):
+                if item.get("isEnabled") == "YES":
+                    values[item.get("key", "")] = expand(item.get("value", ""))
+    apps = [app for app in products.glob("*/*.app") if not app.name.endswith("-Runner.app")]
+    apps = [app for app in apps if app.name == (name or scheme + ".app")] or ([] if name else apps)
+    if len(apps) != 1:
+        raise ValueError("This scheme does not run a Mac app. Choose one that does.")
+    app = apps[0]
+    with (app / "Contents/Info.plist").open("rb") as file:
+        program = app / "Contents/MacOS" / plistlib.load(file)["CFBundleExecutable"]
+    if not program.resolve().is_relative_to(products.resolve()):
+        raise ValueError("The app’s program is outside its build folder.")
+    return [str(program), *arguments], values
+
+
+def run_app(args, env, folder, name, cancelled):
+    """Keep one app open until it quits or is stopped. Its last output is kept, however long it runs."""
+    with sp.Popen(args, cwd=folder, env=env, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT, start_new_session=True) as child:
+        output = bytearray()
+
+        def read():
+            while data := os.read(child.stdout.fileno(), 65536):
+                output.extend(data)
+                del output[:-(1 << 20)]
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        try:
+            while child.poll() is None:
+                if cancelled():
+                    raise InterruptedError("App closed.")
+                time.sleep(0.15)
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGTERM)
+            with contextlib.suppress(sp.TimeoutExpired):
+                child.wait(4)
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            # A helper the app started in a session of its own runs from the same folder, which is about to go.
+            sp.run(["/usr/bin/pkill", "-KILL", "-U", str(os.getuid()), "-f", re.escape(name)], stdin=sp.DEVNULL, capture_output=True)
+            child.wait()
+            reader.join(5)
+        return (child.returncode if child.returncode >= 0 else 128 - child.returncode), bytes(output)
+
+
+def open_app(job, paths, env, project, container, cancelled, record, count, kept):
+    """Build the scheme's Mac app and leave it open, with its windows shown to the Mac that asked."""
+    if job["ios"]:
+        raise ValueError("Only Mac apps can be opened on another Mac for now.")
+    record.phase("Building")
+    args = xcode_arguments(job, paths, count=count, compiled=kept and kept / "Compiled.noindex", action="build")
+    code, log = run_child(args, paths.root, env, cancelled, watch=record.feed)
+    if code:
+        return code, log
+    command, values = launch(project, container, job["scheme"], paths.products)
+    record.phase("Open")
+    with pictures.live(record.frame, installed_environment(), paths.products) as record.input:
+        code, output = run_app(command, dict(env, **values), Path(command[0]).parent, paths.root.name, cancelled)
+    return code, output
+
+
 def check_summary(path, env):
     reply = sp.check_output(["/usr/bin/xcrun", "xcresulttool", "get", "test-results", "summary",
                              "--path", path], env=env, timeout=45, stderr=sp.PIPE)
@@ -296,10 +383,11 @@ def check_summary(path, env):
 
 
 def run_job(job, source, output, parent, cancelled, *, overrides=None, journal=None, tart=False, local=False,
-            record=None):
-    validate_engine(job, "tart" if tart else "mac")
+            record=None, count=2, kept=None, key=None, opens=False):
+    """opens leaves the built app open instead of testing it. kept is a folder that outlives the run, and key names the project it belongs to."""
+    validate(job)
     follow = {"watch": record.feed} if record else {}
-    with locations.session(parent, overrides or {}, journal or parent / "pending-folders.json") as paths:
+    with locations.session(parent, overrides or {}, journal or parent / "pending-folders.json", key) as paths:
         root = paths.root
         project = root / "project"
         project.mkdir()
@@ -317,6 +405,7 @@ def run_job(job, source, output, parent, cancelled, *, overrides=None, journal=N
             # With the test's own 30 minutes, this stays within the host's limit for one job.
             wait_for_vm(cancelled, record, None if local else 600)
             env = installed_environment()
+            env["TESTRELAY_JOBS"] = str(count)
             if record:
                 env["TESTRELAY_FRAME"] = str(record.frame)
                 record.phase("Starting VM")
@@ -331,9 +420,17 @@ def run_job(job, source, output, parent, cancelled, *, overrides=None, journal=N
                 disposable.snapshot(disposable.sources(), paths.home)
             if cancelled():
                 raise InterruptedError("Run cancelled.")
+            if opens:
+                return open_app(job, paths, env, project, path, cancelled, record, count, kept)
             if record:
                 record.phase("Building")
-            code, log = run_child(xcode_arguments(job, paths), root, env, cancelled, **follow)
+            with simulator.device(env, job["ios"], job["os"]) if job["ios"] else contextlib.nullcontext() as device:
+                args = xcode_arguments(job, paths, count=count, compiled=kept and kept / "Compiled.noindex", device=device)
+                # On the Mac it was started from, a Mac app is already in view.
+                shown = record and (device or not local)
+                with (pictures.capture(record.frame, installed_environment(), device=device, folder=paths.products)
+                      if shown else contextlib.nullcontext()):
+                    code, log = run_child(args, root, env, cancelled, **follow)
         result = root / RESULT
         if result.exists():
             try:
