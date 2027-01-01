@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import Virtualization
 
@@ -484,6 +485,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var termination: DispatchSourceSignal?
     private var closing: NSObjectProtocol?
     private var asked = false
+    private let access = HostAccessAsker()
+    private var serving: AnyCancellable?
     var displayOverride: DisplayPolicy?
     var menuOnly = false
     var updated = false
@@ -553,6 +556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     || Activity.current().contains { $0.suspended != true } || TestRun.load().contains(where: \.alive)
             }
             updater.start()
+            serving = runner.$clients.map { !$0.isEmpty }.removeDuplicates().filter { $0 }.sink { [access] _ in access.paired() }
             runner.resume()
             // The hook in the agents' settings is this version's too.
             if updated, macs.on, let host = macs.used { macs.use(host.id) }

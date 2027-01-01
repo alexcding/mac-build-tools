@@ -96,7 +96,7 @@ top to stop it or leave. The **…** menu keeps this project's tests or apps on 
 builds on the other Mac. Your repository is not touched.
 
 `mbt test` and `mbt run --project App.xcodeproj --scheme App` do the same from Terminal, and `mbt agents` the same as the switch. The other Mac needs
-Screen Recording allowed for Mac Build Tools to show an app, and Accessibility for clicking and typing. Its Settings ask for both. Only the app's own
+Screen Recording allowed for Mac Build Tools to show an app, and Accessibility for clicking and typing. It asks for both once a Mac is paired to use it. Only the app's own
 windows are sent, and input goes to that app alone.
 
 ### Test environments

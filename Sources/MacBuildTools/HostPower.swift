@@ -300,11 +300,12 @@ struct HostSettings: View {
             if !runner.problem.isEmpty { Text(runner.problem).foregroundStyle(.red).textSelection(.enabled) }
             if !runner.clients.isEmpty {
                 if !pictures {
-                    permission("They can’t see an app they open here yet", "Allow Screen Recording") { pictures = CGRequestScreenCaptureAccess() }
+                    permission("They can’t see an app they open here yet", "Allow Screen Recording") { HostAccess.screen.press(); pictures = HostAccess.screen.allowed }
                 }
                 if !clicks {
                     permission("They can’t click and type in that app yet", "Allow Accessibility") {
-                        clicks = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                        HostAccess.input.press()
+                        clicks = HostAccess.input.allowed
                     }
                 }
             }

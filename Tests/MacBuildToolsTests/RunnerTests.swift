@@ -214,3 +214,30 @@ for line in sys.stdin:
         }
     }
 }
+
+@Test @MainActor func aPairedMacIsAskedForEachPermissionOnce() async throws {
+    let name = "macbuildtools-tests-access"
+    forget(name)
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { forget(name) }
+    var allowed: Set<HostAccess> = [], asked: [HostAccess] = []
+    func asker(_ wait: Duration) -> HostAccessAsker { HostAccessAsker(defaults: defaults, wait: wait, allowed: { allowed.contains($0) }) { asked.append($0) } }
+    let first = asker(.seconds(30))
+    first.paired()
+    first.paired()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(asked == [.input])
+    // The next dialog comes once this one is answered.
+    allowed.insert(.input)
+    for _ in 0..<60 where asked.count < 2 { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(asked == [.input, .screen])
+    // Turned down or not, it is not asked again at the next start.
+    asker(.milliseconds(20)).paired()
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(asked.count == 2)
+    for access in HostAccess.allCases { defaults.removeObject(forKey: access.rawValue) }
+    allowed = [.screen]
+    asker(.milliseconds(20)).paired()
+    for _ in 0..<40 where asked.count < 3 { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(asked == [.input, .screen, .input])
+}
