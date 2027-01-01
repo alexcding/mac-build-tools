@@ -52,6 +52,8 @@ import SwiftUI
         self.process = process
         input = control.fileHandleForWriting
         _ = fcntl(control.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        // A network that hangs never holds this app up. What does not fit is dropped.
+        _ = fcntl(control.fileHandleForWriting.fileDescriptor, F_SETFL, O_NONBLOCK)
         // The video is large and may not wait behind this app's other work.
         Thread.detachNewThread { [weak self] in
             var reader = AppVideoPacket.Reader()
@@ -73,6 +75,8 @@ import SwiftUI
                 if !problem.isEmpty { problem = "" }
             case .format(let sets):
                 do { try decoder.take(sets) } catch { lose() }
+            case .simulator(let sets):
+                do { try decoder.take(sets, simulator: true) } catch { lose() }
             case .picture(let data, let key):
                 if key { lost = false }
                 show(data, key)

@@ -129,11 +129,11 @@ def tunnel(sock, source, sink, going=lambda: True, silence=None):
             return
 
 
-def show(sock, folder, env, going):
-    """Live video of the windows of the app built in folder, for the Mac at the other end, and its clicks and keys to that app.
+def show(sock, args, env, going):
+    """Live video of an open app for the Mac at the other end, and its clicks and keys to that app.
 
     The video is the app's own command's, which has its permissions. It ends with the connection."""
-    child = sp.Popen([str(tool()), "_app-live", str(folder)], env=env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL, bufsize=0)
+    child = sp.Popen([str(tool()), *map(str, args)], env=env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL, bufsize=0)
     try:
         with contextlib.suppress(OSError, ValueError):
             tunnel(sock, child.stdout.fileno(), child.stdin.fileno(), going)

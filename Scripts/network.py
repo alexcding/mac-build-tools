@@ -439,10 +439,12 @@ def main(args):
         helpers.add_argument("--" + kind, choices=("on", "off"), help=f"Whether {what} go there.")
     helpers.add_argument("--project", metavar="ID", help="Change this only for one project of those sent before.")
     which.add_argument("--remove", metavar="ID", help="Forget a project, and delete its results and its copies on paired Macs.")
-    app = commands.add_parser("run", help="Build a Mac app on a paired Mac, open it there and show its window here.")
+    app = commands.add_parser("run", help="Build an app on a paired Mac, open it there and show it here.")
     app.add_argument("--host", dest="alias", help="Paired Mac name. Omit for the one chosen in the app.")
     app.add_argument("--project", required=True)
     app.add_argument("--scheme", required=True)
+    app.add_argument("--ios", default="", metavar="MODEL", help="Open an iPhone or iPad app, on a simulator of this model made for it.")
+    app.add_argument("--os", default="", metavar="VERSION")
     app.add_argument("--show", action="store_true", help="Bring the app’s live window up in Mac Build Tools.")
     test = commands.add_parser("test", aliases=["remote"], help="Run an Xcode test locally or on a paired Mac.")
     if args[:1] == ["remote"]:
@@ -535,7 +537,7 @@ def main(args):
             print(json.dumps(report)) if options.json else show(report)
             return 0
         if options.action == "run":
-            job = dict(project=options.project, scheme=options.scheme, plan="", ios="", os="")
+            job = dict(project=options.project, scheme=options.scheme, plan="", ios=options.ios, os=options.os)
             try:
                 return submit(peer, job, Path.cwd(), None, "mac", alias=options.alias, opens=True, shows=options.show)
             except ValueError as error:

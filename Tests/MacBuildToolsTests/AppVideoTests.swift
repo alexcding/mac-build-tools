@@ -7,7 +7,7 @@ import VideoToolbox
 @testable import MacBuildTools
 
 @Test func videoPacketsComeTogetherHoweverTheyAreCut() throws {
-    let sent: [AppVideoPacket] = [.hello(input: true), .format([Data([1, 2]), Data([3])]), .picture(Data(repeating: 7, count: 70_000), key: true), .picture(Data([9]), key: false)]
+    let sent: [AppVideoPacket] = [.hello(input: true), .format([Data([1, 2]), Data([3])]), .picture(Data(repeating: 7, count: 70_000), key: true), .picture(Data([9]), key: false), .simulator([Data([4]), Data([5, 6])])]
     let bytes = sent.reduce(Data()) { $0 + $1.bytes }
     for step in [1, 7, 4096, bytes.count] where step > 1 || bytes.count < 80_000 {
         var reader = AppVideoPacket.Reader(), got: [AppVideoPacket] = [], at = 0
@@ -47,7 +47,7 @@ private func screen(_ width: Int, _ height: Int, bar: Int) -> CVPixelBuffer {
         // The window grows half way, which starts again with a picture that needs none before it.
         let width = step < 15 ? 1280 : 1440, bar = 100 + step * 16
         let began = Date()
-        let output = try #require(await withCheckedContinuation { done in encoder.encode(screen(width, 800, bar: bar)) { done.resume(returning: $0) } }, "picture \(step)")
+        let output = try #require(await withCheckedContinuation { done in encoder.encode(screen(width, 800, bar: bar)) { done.resume(returning: try? $0.get()) } }, "picture \(step)")
         slowest = max(slowest, step % 15 == 0 ? 0 : Date().timeIntervalSince(began))
         if step % 15 != 0 { largest = max(largest, output.data.count) }
         #expect(output.key == (step % 15 == 0) && output.sets.isEmpty != output.key)
@@ -103,4 +103,39 @@ private func screen(_ width: Int, _ height: Int, bar: Int) -> CVPixelBuffer {
     print("input", viewer.takesInput, "problem", viewer.problem, "renderer", viewer.layer.sampleBufferRenderer.status.rawValue, viewer.layer.sampleBufferRenderer.error as Any)
     #expect(sizes.count >= 3 && viewer.problem.isEmpty && viewer.layer.sampleBufferRenderer.status == .rendering)
     viewer.stop()
+}
+
+@Test func aSimulatorsPicturesAreShownAtOnceToo() throws {
+    var made: VTCompressionSession?
+    VTCompressionSessionCreate(allocator: nil, width: 640, height: 1280, codecType: kCMVideoCodecType_H264, encoderSpecification: nil, imageBufferAttributes: nil,
+                               compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &made)
+    let session = try #require(made)
+    VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Baseline_AutoLevel)
+    VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+    var decoder = AppVideoDecoder()
+    for step in 0..<6 {
+        let encoded = OSAllocatedUnfairLock<CMSampleBuffer?>(uncheckedState: nil)
+        VTCompressionSessionEncodeFrame(session, imageBuffer: screen(640, 1280, bar: 100 + step * 40), presentationTimeStamp: CMTime(value: Int64(step), timescale: 60), duration: .invalid,
+                                        frameProperties: nil, infoFlagsOut: nil) { _, _, sample in encoded.withLockUnchecked { $0 = sample } }
+        VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+        let sample = try #require(encoded.withLockUnchecked { $0 }), key = step == 0
+        // As the helper sends it: the header, then each part after a start code.
+        func record(_ parts: [Data]) -> Data { Data([0x46, 0x53, 1, key ? 1 : 0] + [UInt8](repeating: 0, count: 12) + [3] + Array("abc".utf8)) + parts.reduce(Data()) { $0 + [0, 0, 0, 1] + $1 } }
+        if key {
+            let sent = record(sample.formatDescription!.parameterSets.map { Data($0) })
+            try decoder.take(try #require(SimulatorCapture.units(sent)).units, simulator: true)
+        }
+        let block = try sample.dataBuffer!.dataBytes()
+        var parts: [Data] = [], at = 0
+        while at + 4 <= block.count {
+            let size = block[at..<(at + 4)].reduce(0) { $0 << 8 | Int($1) }
+            parts.append(Data(block[(at + 4)..<(at + 4 + size)]))
+            at += 4 + size
+        }
+        let got = try #require(SimulatorCapture.units(record(parts)))
+        #expect(got.key == key && got.units == parts)
+        let shown = try decoder.sample(got.units.reduce(Data()) { $0 + AppVideoPacket.length($1.count) + $1 }, key: key)
+        #expect(shown.imageBuffer.map(CVPixelBufferGetHeight) == 1280, "picture \(step) at once")
+    }
+    #expect(SimulatorCapture.units(Data([1, 2, 3])) == nil)
 }

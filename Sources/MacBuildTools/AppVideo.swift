@@ -11,6 +11,8 @@ enum AppVideoPacket: Equatable, Sendable {
     case format([Data])
     /// key: one that needs none before it.
     case picture(Data, key: Bool)
+    /// The same as format, for a simulator's H.264.
+    case simulator([Data])
 
     static let limit = 16 << 20
 
@@ -21,6 +23,9 @@ enum AppVideoPacket: Equatable, Sendable {
         case .format(let sets):
             body.append(2)
             for set in sets { body += Self.length(set.count) + set }
+        case .simulator(let sets):
+            body.append(5)
+            for set in sets { body += Self.length(set.count) + set }
         case .picture(let data, let key):
             body.append(key ? 3 : 4)
             body += data
@@ -28,7 +33,20 @@ enum AppVideoPacket: Equatable, Sendable {
         return Self.length(body.count) + body
     }
 
-    private static func length(_ count: Int) -> Data { withUnsafeBytes(of: UInt32(count).bigEndian) { Data($0) } }
+    /// To this process's output. Whoever reads it may be gone, and then nothing is left to do.
+    func write() {
+        bytes.withUnsafeBytes { bytes in
+            var rest = bytes[...]
+            while !rest.isEmpty {
+                let count = Darwin.write(STDOUT_FILENO, UnsafeRawBufferPointer(rebasing: rest).baseAddress, rest.count)
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { return }
+                rest = rest.dropFirst(count)
+            }
+        }
+    }
+
+    static func length(_ count: Int) -> Data { withUnsafeBytes(of: UInt32(count).bigEndian) { Data($0) } }
 
     /// Puts packets together from bytes as they come.
     struct Reader {
@@ -55,14 +73,14 @@ enum AppVideoPacket: Equatable, Sendable {
             var rest = body.dropFirst()
             switch body[0] {
             case 1: return .hello(input: rest.first == 1)
-            case 2:
+            case 2, 5:
                 var sets: [Data] = []
                 while !rest.isEmpty {
                     guard let count = count(Data(rest)), count > 0, rest.count >= 4 + count else { throw CocoaError(.coderReadCorrupt) }
                     sets.append(Data(rest.dropFirst(4).prefix(count)))
                     rest = rest.dropFirst(4 + count)
                 }
-                return .format(sets)
+                return body[0] == 2 ? .format(sets) : .simulator(sets)
             case 3, 4: return .picture(Data(rest), key: body[0] == 3)
             // A later version's.
             default: return nil
@@ -74,6 +92,12 @@ enum AppVideoPacket: Equatable, Sendable {
 /// Apple's hardware HEVC in the mode made for calls: each picture comes out at once and needs only those before it.
 final class AppVideoEncoder {
     struct Output: Sendable { let sets: [Data], data: Data, key: Bool }
+    enum Problem: Error {
+        /// Over its share for now. The next one may pass.
+        case leftOut
+        /// The encoder is gone, as after sleep. Only a new one helps.
+        case failed
+    }
 
     private var session: VTCompressionSession?
     private var size = CMVideoDimensions(width: 0, height: 0)
@@ -88,8 +112,7 @@ final class AppVideoEncoder {
         session = nil
     }
 
-    /// done is told nil for one the encoder left out to keep to its share, or could not make.
-    func encode(_ buffer: CVPixelBuffer, done: @escaping @Sendable (Output?) -> Void) {
+    func encode(_ buffer: CVPixelBuffer, done: @escaping @Sendable (Result<Output, Problem>) -> Void) {
         let next = CMVideoDimensions(width: Int32(CVPixelBufferGetWidth(buffer)), height: Int32(CVPixelBufferGetHeight(buffer)))
         if session == nil || next.width != size.width || next.height != size.height {
             restart()
@@ -112,15 +135,16 @@ final class AppVideoEncoder {
                 ] as [CFString: Any] as CFDictionary)
             }
         }
-        guard let session else { return done(nil) }
+        guard let session else { return done(.failure(.failed)) }
         count += 1
         let code = VTCompressionSessionEncodeFrame(session, imageBuffer: buffer, presentationTimeStamp: CMTime(value: count, timescale: Self.rate),
                                                    duration: .invalid, frameProperties: nil, infoFlagsOut: nil) { status, _, sample in
-            guard status == noErr, let sample, let format = sample.formatDescription, let data = try? sample.dataBuffer?.dataBytes() else { return done(nil) }
+            guard status == noErr else { return done(.failure(.failed)) }
+            guard let sample, let format = sample.formatDescription, let data = try? sample.dataBuffer?.dataBytes() else { return done(.failure(.leftOut)) }
             let key = sample.sampleAttachments.first?[.notSync] as? Bool != true
-            done(Output(sets: key ? format.parameterSets.map { Data($0) } : [], data: data, key: key))
+            done(.success(Output(sets: key ? format.parameterSets.map { Data($0) } : [], data: data, key: key)))
         }
-        if code != noErr { done(nil) }
+        if code != noErr { done(.failure(.failed)) }
     }
 }
 
@@ -129,8 +153,19 @@ struct AppVideoDecoder {
     private var format: CMVideoFormatDescription?
     private(set) var size = CGSize.zero
 
-    mutating func take(_ sets: [Data]) throws {
-        let next = try CMVideoFormatDescription(hevcParameterSets: sets)
+    /// A simulator's video does not say that its pictures are in order, so a layer could hold each back for the next.
+    /// They are decoded here instead, which gives each at once.
+    private var session: VTDecompressionSession?
+
+    mutating func take(_ sets: [Data], simulator: Bool = false) throws {
+        let next = try simulator ? CMVideoFormatDescription(h264ParameterSets: sets) : CMVideoFormatDescription(hevcParameterSets: sets)
+        if simulator {
+            // Each key picture tells the same again.
+            if let format, session != nil, CMFormatDescriptionEqual(format, otherFormatDescription: next) { return }
+            session = nil
+            guard VTDecompressionSessionCreate(allocator: nil, formatDescription: next, decoderSpecification: nil, imageBufferAttributes: nil,
+                                               outputCallback: nil, decompressionSessionOut: &session) == noErr else { throw CocoaError(.coderInvalidValue) }
+        }
         format = next
         size = CGSize(width: Int(next.dimensions.width), height: Int(next.dimensions.height))
     }
@@ -143,6 +178,16 @@ struct AppVideoDecoder {
         let sample = try CMSampleBuffer(dataBuffer: buffer, formatDescription: format, numSamples: 1, sampleTimings: [timing], sampleSizes: [data.count])
         sample.sampleAttachments[0][.displayImmediately] = true
         if !key { sample.sampleAttachments[0][.notSync] = true }
-        return sample
+        guard let session else { return sample }
+        let shown = OSAllocatedUnfairLock<CMSampleBuffer?>(uncheckedState: nil)
+        VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) { _, _, image, _, _ in
+            guard let image, let format = try? CMVideoFormatDescription(imageBuffer: image),
+                  let made = try? CMSampleBuffer(imageBuffer: image, formatDescription: format, sampleTiming: timing) else { return }
+            made.sampleAttachments[0][.displayImmediately] = true
+            shown.withLockUnchecked { $0 = made }
+        }
+        VTDecompressionSessionWaitForAsynchronousFrames(session)
+        guard let made = shown.withLockUnchecked({ $0 }) else { throw CocoaError(.coderInvalidValue) }
+        return made
     }
 }

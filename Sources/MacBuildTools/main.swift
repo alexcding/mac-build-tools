@@ -8,7 +8,7 @@ Mac Build Tools • Disposable workspaces for macOS
   mbt cache stats | clear
   mbt cache prepare [--automatic | --from MAIN_PROJECT] WORKTREE.xcworkspace|WORKTREE.xcodeproj
   mbt test [--host NAME | --local] [--environment mac|tart] --project PATH --scheme SCHEME [--plan PLAN] [--ios MODEL [--os VERSION]] [--results FOLDER]
-  mbt run [--host NAME] --project PATH --scheme SCHEME [--show]
+  mbt run [--host NAME] --project PATH --scheme SCHEME [--ios MODEL [--os VERSION]] [--show]
   mbt run --environment tart [--window] [--image FOLDER] -- COMMAND [ARG ...]
   mbt run [--environment mac] [--copy-home RELATIVE_PATH ...] -- COMMAND [ARG ...]
   mbt run --workspace-only -- COMMAND [ARG ...]
@@ -35,7 +35,7 @@ Mac Build Tools • Disposable workspaces for macOS
   mbt mcp --root PROJECT_DIRECTORY
 
 Run from the project root. Use trusted projects only.
-run --project builds a Mac app on a paired Mac, opens it there and shows its window here until you stop it.
+run --project builds an app on a paired Mac, opens it there and shows it here until you stop it. Add --ios "iPhone 17" for an iPhone app.
 run -- COMMAND copies the project, local tools and user apps. Direct writes are filtered.
 --workspace-only skips the profile and allows external writes.
 display opens the built-in desktop. --unit-test shows the bundled AppKit XCTest.
@@ -66,6 +66,8 @@ func main(_ args: [String]) throws -> Int32 {
         AppPicture.command(folder: args[1], file: args[2])
     case "_app-live":
         AppPicture.live(Array(args.dropFirst()))
+    case "_sim-live":
+        SimulatorCapture.live(Array(args.dropFirst()))
     case "_display-probe":
         guard args.count == 2, let id = UInt32(args[1]) else { throw Failure(usage) }
         try runDisplayProbe(id)

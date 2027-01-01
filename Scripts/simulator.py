@@ -1,10 +1,13 @@
 """An iOS simulator of a run's own on this Mac: made for it, and deleted with it whatever came of it."""
 import contextlib
+import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import subprocess as sp
 import sys
+import time
 import uuid
 
 # Only devices with this name are ever deleted. The number is the process that made one.
@@ -63,6 +66,44 @@ def choose(runtimes, model, version):
                 return kind["identifier"], runtime["identifier"]
     names = [kind["name"] for kind in max(ready, key=number).get("supportedDeviceTypes", []) if kind["name"].startswith("iPhone")]
     raise ValueError(f"No simulator named {model} there. Try {', '.join(names[-4:]) or 'another model'}.")
+
+
+def helper(env):
+    """The program that shows a simulator's screen and touches it, without the Simulator app. It is built once for each Xcode,
+    as it uses what Xcode keeps to itself. device-helper/MANIFEST.json says where it is from."""
+    source = Path(__file__).resolve().parent / "device-helper"
+    key = hashlib.sha256(sp.check_output(["/usr/bin/xcodebuild", "-version"], env=env, timeout=60))
+    key.update((source / "MANIFEST.json").read_bytes())
+    folder = Path.home() / "Library/Caches/com.alexcding.macbuildtools/device-helper" / key.hexdigest()[:16]
+    program = folder / "synara-device-helper"
+    if not program.exists():
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        done = sp.run(["/bin/bash", str(source / "build.sh"), str(folder)], env=env, stdin=sp.DEVNULL, capture_output=True, timeout=300)
+        if done.returncode:
+            lines = [line for line in done.stderr.decode(errors="replace").splitlines() if "error" in line]
+            raise ValueError(f"The simulator’s screen cannot be shown with this Xcode. {lines[0][:200] if lines else ''}".strip())
+    return program
+
+
+@contextlib.contextmanager
+def booted(env, udid):
+    """Starts the simulator beside what runs here. What it gives waits until it is ready."""
+    with sp.Popen(["/usr/bin/xcrun", "simctl", "bootstatus", udid, "-b"], env=env, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL) as child:
+        def ready(cancelled, limit=300):
+            deadline = time.monotonic() + limit
+            while child.poll() is None:
+                if cancelled():
+                    raise InterruptedError("App closed.")
+                if time.monotonic() > deadline:
+                    raise ValueError("The simulator did not start in time.")
+                time.sleep(0.1)
+            if child.returncode:
+                raise ValueError("The simulator did not start.")
+        try:
+            yield ready
+        finally:
+            if child.poll() is None:
+                child.kill()
 
 
 @contextlib.contextmanager

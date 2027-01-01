@@ -57,6 +57,54 @@ class OpenTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not run a Mac app"):
             jobs.launch(project, container, "Unknown", products)
 
+    def test_an_iphone_app_opens_on_a_simulator_of_its_own(self):
+        project, products = self.root / "project", self.root / "Products"
+        container = project / "Demo.xcodeproj"
+        container.mkdir(parents=True)
+        phone = products / "Debug-iphonesimulator/Demo.app"
+        phone.mkdir(parents=True)
+        (phone / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.example.demo"}))
+        did, seen = [], {}
+
+        @contextlib.contextmanager
+        def made(env, model, version):
+            did.append(("made", model, version))
+            try:
+                yield "UDID"
+            finally:
+                did.append("deleted")
+
+        @contextlib.contextmanager
+        def booted(env, udid):
+            yield lambda cancelled: did.append("ready")
+
+        def run_app(command, env, *rest):
+            seen.update(command=command, shows=record.shows)
+            raise InterruptedError("App closed.")
+        record = type("Record", (), {"phase": lambda self, name: did.append(name), "feed": None, "shows": None})()
+        paths = type("Paths", (), {"root": self.root, "products": products, "xcode": self.root, "packages": self.root})()
+        with patch.object(jobs.simulator, "device", made), patch.object(jobs.simulator, "booted", booted), \
+                patch.object(jobs.simulator, "helper", return_value="HELPER"), patch.object(jobs, "installed_environment", return_value={}), \
+                patch.object(jobs.simulator, "simctl", side_effect=lambda env, *words: did.append(words)), patch.object(jobs, "run_app", run_app), \
+                patch.object(jobs, "run_child", return_value=(0, b"")), patch.object(jobs, "xcode_arguments", return_value=[]), \
+                self.assertRaises(InterruptedError):
+            jobs.open_app(dict(JOB, ios="iPhone 17"), paths, {}, project, container, lambda: False, record, 2, None)
+        self.assertEqual(did, ["Building", ("made", "iPhone 17", ""), "ready", ("install", "UDID", str(phone)), "Open", "deleted"])
+        self.assertEqual(seen, dict(command=["/usr/bin/xcrun", "simctl", "launch", "--console", "UDID", "com.example.demo"],
+                                    shows=(["_sim-live", "HELPER", "UDID"], {})))
+        self.assertIsNone(record.shows)
+        # Named otherwise in this configuration, beside the same app for a Mac.
+        mac = app(products / "Debug", "Demo Dev.app")
+        phone.rename(phone.with_name("Demo Dev.app"))
+        (container / "xcshareddata/xcschemes").mkdir(parents=True)
+        (container / "xcshareddata/xcschemes/Demo.xcscheme").write_text(SCHEME)
+        self.assertEqual(jobs.built(project, container, "Demo", products, phone=True)[0], phone.with_name("Demo Dev.app"))
+        self.assertEqual(jobs.launch(project, container, "Demo", products)[0][0], str(mac))
+        jobs.shutil.rmtree(products / "Debug")
+        # A phone's app is not taken for a Mac's.
+        with self.assertRaisesRegex(ValueError, "does not run a Mac app"):
+            jobs.launch(project, container, "Demo", products)
+
     def test_a_stop_closes_the_app_and_what_it_started(self):
         name = "mc-0123456789abcdef.noindex"
         folder = self.root / name
@@ -122,6 +170,14 @@ class HostTests(unittest.TestCase):
             wire.send(sock, action="run", id=self.peer["id"], token=self.peer["token"], job=JOB, size=10)
             self.assertIn("Allow Screen Recording", wire.receive(sock)["error"])
 
+    def test_a_simulator_needs_no_screen(self):
+        with patch.object(pictures, "allowed", return_value=False), self.connect() as sock:
+            with self.host.mutex:
+                self.open("other")
+            wire.send(sock, action="run", id=self.peer["id"], token=self.peer["token"], job=dict(JOB, ios="iPhone 17"), size=10)
+            self.assertIs(wire.receive(sock).get("ready"), True)
+        self.host.active.pop("other:RUN")
+
     def shown(self, script):
         """An open app of the asker's, whose video is what the script says instead."""
         tool = self.root / "mbt"
@@ -129,7 +185,7 @@ class HostTests(unittest.TestCase):
         tool.chmod(0o700)
         with self.host.mutex:
             run = self.open(self.peer["id"])
-            run.record = type("Record", (), {"shows": (self.root, {"PATH": "/usr/bin:/bin"})})()
+            run.record = type("Record", (), {"shows": (["_app-live", self.root], {"PATH": "/usr/bin:/bin"})})()
         place = patch.object(pictures, "tool", return_value=tool)
         place.start()
         self.addCleanup(place.stop)

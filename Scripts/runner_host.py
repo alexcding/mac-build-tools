@@ -436,7 +436,7 @@ class Host:
     def check_open(self, run):
         """An app stays open for hours, so nothing that needs the screen waits behind one."""
         with self.mutex:
-            other = next((other for other in self.active.values() if other is not run and other.state == OPEN), None)
+            other = next((other for other in self.active.values() if other is not run and other.state == OPEN and "screen" in other.needs), None)
             if other and "screen" in run.needs:
                 raise ValueError("An app from your Mac is open there, and this needs the screen to itself. Close the app, then try again."
                                  if other.key == run.key else "Another Mac has an app open there. Try again when it is closed.")
@@ -541,6 +541,8 @@ class Host:
             key, only, opens = run.key, request.get("action") == "mirror", run.opens
             if (request.get("action") not in ("test", "mirror", "run") or type(size) is not int or not 0 < size <= jobs.MAX_PROJECT):
                 raise ValueError("Invalid test request.")
+            # A simulator has a screen of its own.
+            phone = bool(isinstance(job, dict) and job.get("ios"))
             settings, listed = options.read(), request.get("index")
             mirrored = listed is not None and settings["mirror"]
             if listed is not None and (type(listed) is not int or not 0 < listed <= mirror.MAX_INDEX):
@@ -552,8 +554,8 @@ class Host:
             if not only:
                 with self.mutex:
                     engine = self.choose(dict(request, engine="mac") if opens else request)
-                    run.engine, run.needs = engine, {"vm"} if engine == "tart" else {"screen"} if opens else set()
-                if opens and not pictures.allowed():
+                    run.engine, run.needs = engine, {"vm"} if engine == "tart" else {"screen"} if opens and not phone else set()
+                if opens and not phone and not pictures.allowed():
                     raise ValueError("The other Mac cannot show the app’s window yet. There, open Settings in Mac Build Tools "
                                      "and choose Allow Screen Recording.")
             if not only:

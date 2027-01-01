@@ -342,7 +342,7 @@ def run_child(args, root, env, cancelled, limit=1800, *, tart=False, watch=None)
         return (child.returncode if child.returncode >= 0 else 128 - child.returncode), output
 
 
-def launch(project, container, scheme, products):
+def built(project, container, scheme, products, phone=False):
     """The built app the scheme runs, with the arguments and environment the scheme gives it."""
     schemes = [file for file in project.glob("**/xcshareddata/xcschemes/*.xcscheme") if file.stem == scheme]
     schemes.sort(key=lambda file: not file.is_relative_to(container))
@@ -362,11 +362,18 @@ def launch(project, container, scheme, products):
             for item in action.iterfind("EnvironmentVariables/EnvironmentVariable"):
                 if item.get("isEnabled") == "YES":
                     values[item.get("key", "")] = expand(item.get("value", ""))
-    apps = [app for app in products.glob("*/*.app") if not app.name.endswith("-Runner.app")]
-    apps = [app for app in apps if app.name == (name or scheme + ".app")] or ([] if name else apps)
+    # A folder kept from an earlier run can have the same app for a Mac and for a phone.
+    apps = [app for app in products.glob("*/*.app") if not app.name.endswith("-Runner.app") and (app / "Contents").exists() != phone
+            and (not phone or app.parent.name.endswith("-iphonesimulator"))]
+    # A scheme keeps one name, and a project can name its app otherwise in each configuration.
+    apps = [app for app in apps if app.name == (name or scheme + ".app")] or apps
     if len(apps) != 1:
-        raise ValueError("This scheme does not run a Mac app. Choose one that does.")
-    app = apps[0]
+        raise ValueError(f"This scheme does not run {'an iPhone or iPad' if phone else 'a Mac'} app. Choose one that does.")
+    return apps[0], arguments, values
+
+
+def launch(project, container, scheme, products):
+    app, arguments, values = built(project, container, scheme, products)
     with (app / "Contents/Info.plist").open("rb") as file:
         program = app / "Contents/MacOS" / plistlib.load(file)["CFBundleExecutable"]
     if not program.resolve().is_relative_to(products.resolve()):
@@ -406,21 +413,46 @@ def run_app(args, env, folder, name, cancelled):
 
 
 def open_app(job, paths, env, project, container, cancelled, record, count, kept):
-    """Build the scheme's Mac app and leave it open, with its windows shown to the Mac that asked."""
+    """Build the scheme's app and leave it open, shown to the Mac that asked."""
     if job["ios"]:
-        raise ValueError("Only Mac apps can be opened on another Mac for now.")
+        return open_in_simulator(job, paths, env, project, container, cancelled, record, count, kept)
     record.phase("Building")
     args = xcode_arguments(job, paths, count=count, compiled=kept and kept / "Compiled.noindex", action="build")
     code, log = run_child(args, paths.root, env, cancelled, watch=record.feed)
     if code:
         return code, log
     command, values = launch(project, container, job["scheme"], paths.products)
-    record.shows = (paths.products, installed_environment())
+    record.shows = (["_app-live", paths.products], installed_environment())
     record.phase("Open")
     try:
         return run_app(command, dict(env, **values), Path(command[0]).parent, paths.root.name, cancelled)
     finally:
         record.shows = None
+
+
+def open_in_simulator(job, paths, env, project, container, cancelled, record, count, kept):
+    """The same for an iPhone or iPad app, in a simulator made for it and deleted after it. Nothing is on this Mac's screen."""
+    record.phase("Building")
+    tools = installed_environment()
+    with simulator.device(env, job["ios"], job["os"]) as device, simulator.booted(env, device) as ready:
+        args = xcode_arguments(job, paths, count=count, compiled=kept and kept / "Compiled.noindex", device=device, action="build")
+        code, log = run_child(args, paths.root, env, cancelled, watch=record.feed)
+        if code:
+            return code, log
+        app, arguments, values = built(project, container, job["scheme"], paths.products, phone=True)
+        with (app / "Info.plist").open("rb") as file:
+            name = plistlib.load(file)["CFBundleIdentifier"]
+        helper = simulator.helper(tools)
+        ready(cancelled)
+        simulator.simctl(env, "install", device, str(app))
+        record.shows = (["_sim-live", helper, device], tools)
+        record.phase("Open")
+        try:
+            # It lasts as long as the app, and passes on what the app prints.
+            return run_app(["/usr/bin/xcrun", "simctl", "launch", "--console", device, name, *arguments],
+                           dict(env, **{"SIMCTL_CHILD_" + key: value for key, value in values.items()}), paths.root, paths.root.name, cancelled)
+        finally:
+            record.shows = None
 
 
 def check_summary(path, env):

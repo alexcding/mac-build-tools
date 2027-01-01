@@ -281,13 +281,13 @@ struct AppScreen: View {
                     .clipShape(.rect(cornerRadius: alone ? 0 : 8)).shadow(color: .black.opacity(alone ? 0 : 0.18), radius: 10, y: 4)
                     .padding(alone ? 0 : 22).frame(maxWidth: .infinity, maxHeight: .infinity)
                 if !alone {
-                    Text(!viewer.problem.isEmpty ? viewer.problem : viewer.takesInput ? "Click and type in the app as usual." : "You can only watch. To click and type here, choose Allow Accessibility in Mac Build Tools’ Settings on \(run.place), then run it again.")
+                    Text(!viewer.problem.isEmpty ? viewer.problem : viewer.takesInput ? (run.device?.isEmpty == false ? "Click to tap, drag or scroll to swipe, and type as usual. ⇧⌘H goes to the Home Screen." : "Click and type in the app as usual.") : "You can only watch. To click and type here, choose Allow Accessibility in Mac Build Tools’ Settings on \(run.place), then run it again.")
                         .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.bottom, 16)
                 }
             } else {
                 VStack(spacing: 12) {
                     if alive { ProgressView() }
-                    Text(open ? "Waiting for the app’s window…" : run.line(alive: alive)).font(.title2.bold())
+                    Text(open ? (run.device?.isEmpty == false ? "Waiting for the simulator…" : "Waiting for the app’s window…") : run.line(alive: alive)).font(.title2.bold())
                     if open, !viewer.problem.isEmpty { Text(viewer.problem).foregroundStyle(.secondary).multilineTextAlignment(.center) }
                     if alive, let now = run.activity { Text(now).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
                     if alive { Text(run.started, style: .timer).monospacedDigit().foregroundStyle(.secondary) }

@@ -242,7 +242,7 @@ def asked(call, name):
     if used.endswith("__RunAllTests") or (used.endswith("__RunSomeTests") and "UITest" in json.dumps(given)):
         return "test", top, ["test", "--host", name, "--project", project, "--scheme", "SCHEME"]
     if used.endswith("__RunProject"):
-        # Xcode does not say here which platform it runs. An iPhone app cannot be opened there yet.
+        # Xcode does not say here which platform it runs. An iPhone app is left to the skill, which says how.
         texts = [file.read_text(errors="ignore") for file in top.glob("**/*.xcodeproj/project.pbxproj") if ".build" not in file.parts]
         if texts and all("macosx" in text and "iphoneos" not in text for text in texts):
             return "run", top, ["run", "--host", name, "--project", project, "--scheme", "SCHEME"]
@@ -287,16 +287,17 @@ def skill(name, values=None):
     values = values or choices.read()
     path = shlex.quote(str(tool()))
     tests, apps = values["tests"], values["apps"]
-    what = "Xcode tests and Mac apps" if tests and apps else "Xcode tests" if tests else "Mac apps"
-    use = " or ".join((["a full test suite", "UI tests"] if tests else []) + (["a built Mac app"] if apps else []))
+    what = "Xcode tests and built apps" if tests and apps else "Xcode tests" if tests else "built apps"
+    use = " or ".join((["a full test suite", "UI tests"] if tests else []) + (["a built Mac, iPhone or iPad app"] if apps else []))
     lines = []
     if tests:
         lines.append(f"""- Tests: `{path} test --host {name} --project App.xcodeproj --scheme App`. Add `--plan PLAN` for another test plan.
 - iPhone or iPad tests: add `--ios "iPhone 17"`. They run on a new simulator there.""")
     if apps:
         lines.append(f"""- Open a Mac app: `{path} run --host {name} --project App.xcodeproj --scheme App`. Run it in the background: it lasts as long as the app
-  is open. Interrupt it to close the app. Its window shows in Mac Build Tools on this Mac.""")
-    kept = [f"- {', '.join(word for word, kind in (('Tests', 'tests'), ('Mac apps', 'apps')) if item.get(kind) is False)} of `{item.get('path')}` and its worktrees"
+  is open. Interrupt it to close the app. Its window shows in Mac Build Tools on this Mac.
+- Open an iPhone or iPad app: add `--ios "iPhone 17"` to that. It opens on a new simulator there, and shows here the same way.""")
+    kept = [f"- {', '.join(word for word, kind in (('Tests', 'tests'), ('Apps', 'apps')) if item.get(kind) is False)} of `{item.get('path')}` and its worktrees"
             for item in values["projects"].values() if item.get("tests") is False or item.get("apps") is False]
     if kept:
         lines.append("\nThese run on this Mac, as if this skill were not here:\n\n" + "\n".join(sorted(kept)))

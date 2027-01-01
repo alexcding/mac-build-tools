@@ -22,6 +22,7 @@ final class AppCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     private var windows: [CGWindowID] = []
     private var rect = CGRect.null
     private var changing = false
+    private var next = ContinuousClock.now
     private var last: CVPixelBuffer?
     private var waiting = false
     private var unseen = 0
@@ -79,7 +80,7 @@ final class AppCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
 
     /// Keeps the video on the app's windows as they open, close, move and change size.
     private func follow() {
-        guard !changing else { return }
+        guard !changing, ContinuousClock.now >= next else { return }
         let now = open(), ids = now.map(\.id).sorted()
         let all = now.map(\.frame).reduce(CGRect.null) { $0.union($1) }
         guard ids != windows || all != rect else { return }
@@ -92,7 +93,8 @@ final class AppCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             let changed = if let same { await move(all, same.filter, same.display) } else { await aim(at: ids, frames: now.map(\.frame)) }
             work.async { [self] in
                 changing = false
-                if changed { windows = ids; rect = all }
+                // One macOS does not list yet, or never does, is not asked for all the time.
+                if changed { windows = ids; rect = all } else { next = .now + .milliseconds(250) }
             }
         }
     }
@@ -182,30 +184,21 @@ final class AppCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         guard unseen < Self.away else { waiting = true; return }
         waiting = false
         unseen += 1
-        encoder.encode(last) { [self] output in
+        encoder.encode(last) { [self] result in
             work.async { [self] in
-                guard let output else {
-                    // Left out, so it is tried again in a moment.
+                switch result {
+                case .success(let output):
+                    if output.key { send(.format(output.sets)) }
+                    send(.picture(output.data, key: output.key))
+                case .failure(let problem):
+                    if problem == .failed { encoder.restart() }
                     unseen = max(0, unseen - 1)
                     let change = changes
-                    work.asyncAfter(deadline: .now() + 0.03) { [self] in if change == changes { encode() } }
-                    return
+                    work.asyncAfter(deadline: .now() + (problem == .failed ? 0.3 : 0.03)) { [self] in if change == changes { encode() } }
                 }
-                if output.key { send(.format(output.sets)) }
-                send(.picture(output.data, key: output.key))
             }
         }
     }
 
-    private func send(_ packet: AppVideoPacket) {
-        packet.bytes.withUnsafeBytes { bytes in
-            var rest = bytes[...]
-            while !rest.isEmpty {
-                let count = write(STDOUT_FILENO, UnsafeRawBufferPointer(rebasing: rest).baseAddress, rest.count)
-                if count < 0, errno == EINTR { continue }
-                guard count > 0 else { return }
-                rest = rest.dropFirst(count)
-            }
-        }
-    }
+    private func send(_ packet: AppVideoPacket) { packet.write() }
 }

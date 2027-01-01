@@ -23,6 +23,7 @@ mkdir "$app/Contents/Resources/Probe"
 cp -R Examples/Probe/{App,UITests,DesktopProbe.xcodeproj} "$app/Contents/Resources/Probe/"
 mkdir "$app/Contents/Resources/Scripts"
 cp Scripts/{agents,runner_choices,runner_warm,network,disposable,runner_host,runner_wire,runner_locations,runner_jobs,runner_records,runner_options,runner_mirror,runner_pictures,simulator}.py "$app/Contents/Resources/Scripts/"
+cp -R Scripts/device-helper "$app/Contents/Resources/Scripts/"
 cp Scripts/{vm_cli,vm_run,vm_setup,prepare_image,ui_image,compact_image,vm_probe,runtime_image,vm_agent,guest_ui}.py \
     Scripts/{VMOverlay,GuestDesktop}.swift "$app/Contents/Resources/Scripts/"
 # Every module the copied scripts load has to be among them.
@@ -38,8 +39,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>MacBuildTools</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
-<key>CFBundleShortVersionString</key><string>0.3.10</string>
-<key>CFBundleVersion</key><string>11</string>
+<key>CFBundleShortVersionString</key><string>0.3.11</string>
+<key>CFBundleVersion</key><string>12</string>
 <key>SUPublicEDKey</key><string>s1sIo61wu5u5Nt5Uh4lZ+U9agpNBNxGNrj/bUyMYyAQ=</string>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.alexcding.macbuildtools</string>
 <key>CFBundleURLSchemes</key><array><string>mac-build-tools</string></array></dict></array>

@@ -77,7 +77,7 @@ Claude Code and Codex keep working on your Mac. The full tests they run and the 
 
 While the switch is on, an agent about to run a full Xcode test suite, UI tests or a Mac app it built is told to use the other Mac instead. Builds,
 `swift test` and a few named unit tests stay on this Mac, and so does everything you start yourself, such as Run in Xcode. A test behind `make` or a
-script is found too, if its commands can be read there. iPhone apps can be tested there but not opened yet. While it is off, agents work as if this app
+script is found too, if its commands can be read there. iPhone and iPad apps open on a simulator made for them there, with `--ios`. While it is off, agents work as if this app
 weren't installed.
 
 The arrow beside the name chooses the Mac, and whether **Tests**, **Apps** or both go there. **Show Hook Changes**, or `mbt agents --show`, shows
