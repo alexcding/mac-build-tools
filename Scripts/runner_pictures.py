@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import select
+import socket
 import subprocess as sp
 import threading
 import time
@@ -91,25 +92,54 @@ def allowed():
     return sp.run([str(tool()), "_app-live"], stdin=sp.DEVNULL, capture_output=True, timeout=15).returncode == 0
 
 
-@contextlib.contextmanager
-def live(frame, env, folder):
-    """Keeps the picture of an open app current, several times a second, while someone looks at it.
+def store(data, frame):
+    part = frame.with_suffix(".part")
+    part.write_bytes(data)
+    part.chmod(0o600)
+    os.replace(part, frame)
 
-    Yields what passes clicks and keys on to the app, or nothing where this Mac does not allow them."""
-    # It ends when its input closes, so none is left if this process goes.
-    child = sp.Popen([str(tool()), "_app-live", str(folder), str(frame)], env=env, stdin=sp.PIPE,
-                     stdout=sp.PIPE, stderr=sp.DEVNULL, bufsize=0)
 
-    def put(events):
-        # Lines too long for a click are refused, and one that ended takes none.
-        lines = [json.dumps(event).encode() for event in events]
-        with contextlib.suppress(OSError, ValueError):
-            child.stdin.write(b"".join(line + b"\n" for line in lines if len(line) < 1024))
+def tunnel(sock, source, sink, going=lambda: True, silence=None):
+    """Bytes both ways, as they come, until either end goes: what source says to the other Mac, and what it says to sink."""
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    heard = asked = time.monotonic()
+    while True:
+        ready = [sock] if sock.pending() else []
+        ready += select.select([source] if ready else [sock, source], [], [], 0 if ready else 0.5)[0]
+        now = time.monotonic()
+        if now - asked >= 0.5:
+            asked = now
+            if not going():
+                return
+        if source in ready:
+            data = os.read(source, 1 << 18)
+            if not data:
+                return
+            sock.sendall(data)
+        if sock in ready:
+            data = sock.recv(1 << 18)
+            if not data:
+                return
+            heard = now
+            # All of it, whatever the pipe takes at once.
+            view = memoryview(data)
+            while view:
+                view = view[os.write(sink, view):]
+        if silence and now - heard > silence:
+            return
+
+
+def show(sock, folder, env, going):
+    """Live video of the windows of the app built in folder, for the Mac at the other end, and its clicks and keys to that app.
+
+    The video is the app's own command's, which has its permissions. It ends with the connection."""
+    child = sp.Popen([str(tool()), "_app-live", str(folder)], env=env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL, bufsize=0)
     try:
-        with child.stdout:
-            takes = child.stdout.readline().strip() == b"input"
-        yield put if takes else None
+        with contextlib.suppress(OSError, ValueError):
+            tunnel(sock, child.stdout.fileno(), child.stdin.fileno(), going)
     finally:
+        # It lets go of a button still held down, and ends, when its input closes. A full pipe would keep it waiting.
+        child.stdout.close()
         with contextlib.suppress(OSError):
             child.stdin.close()
         try:
@@ -119,67 +149,14 @@ def live(frame, env, folder):
             child.wait()
 
 
-def store(data, frame):
-    part = frame.with_suffix(".part")
-    part.write_bytes(data)
-    part.chmod(0o600)
-    os.replace(part, frame)
-
-
-@contextlib.contextmanager
-def stream(peer, frame, run=None):
-    """Brings every new picture of an app open on another Mac here, over one connection, while the app here shows it.
-
-    What is clicked and typed on it goes back the same way, from a pipe beside the picture."""
-    stop, pipe = threading.Event(), frame.with_suffix(".input")
-
-    def look():
-        with wire.connect(peer) as sock:
-            wire.send(sock, action="watch", id=peer["id"], token=peer["token"], run=run)
-            source, rest = None, b""
-            try:
-                while not stop.is_set() and watched(frame):
-                    ready = [sock] if sock.pending() else select.select([sock] + ([source] if source is not None else []), [], [], 0.5)[0]
-                    if source in ready:
-                        *lines, rest = (rest + os.read(source, 8192)).split(b"\n")
-                        # One that is no input is dropped, not the ones beside it.
-                        events = []
-                        for line in lines:
-                            with contextlib.suppress(ValueError):
-                                events.append(json.loads(line))
-                        for start in range(0, len(events), 20):
-                            wire.send(sock, input=events[start:start + 20])
-                    if sock not in ready:
-                        continue
-                    reply = wire.receive(sock)
-                    size = reply.get("size")
-                    if type(size) is not int or not 0 <= size <= LIMIT:
-                        raise ValueError("Invalid picture.")
-                    if size:
-                        store(wire.read(sock, size), frame)
-                    if reply.get("input") is True and source is None:
-                        pipe.unlink(missing_ok=True)
-                        os.mkfifo(pipe, 0o600)
-                        # Open both ways, so it does not end when the page that writes to it does.
-                        source = os.open(pipe, os.O_RDWR | os.O_NONBLOCK)
-            finally:
-                if source is not None:
-                    pipe.unlink(missing_ok=True)
-                    os.close(source)
-
-    def loop():
-        while not stop.wait(0.3):
-            if watched(frame):
-                try:
-                    look()
-                except (OSError, ValueError):
-                    # The app stays open there. Look again shortly.
-                    stop.wait(1)
-
-    worker = threading.Thread(target=loop, daemon=True)
-    worker.start()
-    try:
-        yield
-    finally:
-        stop.set()
-        worker.join(15)
+def view(peer, run, source, sink):
+    """The other end of show, for the app here: video to sink, and clicks and keys from source."""
+    with wire.connect(peer) as sock:
+        wire.send(sock, action="watch", id=peer["id"], token=peer["token"], run=run, video=1)
+        reply = wire.receive(sock)
+        if "error" in reply:
+            raise ValueError(str(reply["error"])[:300])
+        if reply.get("video") != 1:
+            raise ValueError("Update Mac Build Tools on the other Mac to see its apps.")
+        with contextlib.suppress(OSError):
+            tunnel(sock, source, sink, silence=8)

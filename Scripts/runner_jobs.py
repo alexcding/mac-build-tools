@@ -415,10 +415,12 @@ def open_app(job, paths, env, project, container, cancelled, record, count, kept
     if code:
         return code, log
     command, values = launch(project, container, job["scheme"], paths.products)
+    record.shows = (paths.products, installed_environment())
     record.phase("Open")
-    with pictures.live(record.frame, installed_environment(), paths.products) as record.input:
-        code, output = run_app(command, dict(env, **values), Path(command[0]).parent, paths.root.name, cancelled)
-    return code, output
+    try:
+        return run_app(command, dict(env, **values), Path(command[0]).parent, paths.root.name, cancelled)
+    finally:
+        record.shows = None
 
 
 def check_summary(path, env):

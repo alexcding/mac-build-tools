@@ -306,44 +306,29 @@ class Host:
         sock.sendall(data)
 
     def watch(self, sock, request):
-        """Each new picture of the asker's own open app, until the asker leaves or its run ends.
+        """Live video of the asker's own open app, until the asker leaves or its run ends, and what the asker clicks and types there."""
+        def open_run():
+            key, _ = self.authorize(request, "test")
+            run = self.shown(key, request)
+            return run if run and getattr(run.record, "shows", None) else None
 
-        What the asker clicks and types comes back on the same connection, and goes to that app alone."""
-        sent, told, looked, used = None, 0, 0, None
-        try:
-            while not self.stop.is_set():
-                ready = sock.pending() or select.select([sock], [], [], 0.05)[0]
-                events = wire.receive(sock).get("input") if ready else None
+        with self.mutex:
+            run = open_run()
+            shows = run and run.record.shows
+        if not shows:
+            raise ValueError("No app is open there.")
+        if request.get("video") != 1:
+            raise ValueError("Update Mac Build Tools on this Mac to see the app.")
+
+        def going():
+            # Asked again all along, so one that was removed sees nothing more.
+            try:
                 with self.mutex:
-                    key, _ = self.authorize(request, "test")
-                    if not (run := self.shown(key, request)):
-                        return
-                    frame, put = run.frame, getattr(run.record, "input", None)
-                if ready and not (isinstance(events, list) and len(events) <= 64 and all(isinstance(event, dict) for event in events)):
-                    raise ValueError("Invalid input.")
-                if events and put:
-                    used = put
-                    put(events)
-                now, data = time.monotonic(), b""
-                if frame:
-                    if now - looked >= 1:
-                        frame.with_suffix(".watch").touch(mode=0o600)
-                        looked = now
-                    with contextlib.suppress(OSError):
-                        stamp = frame.stat().st_mtime_ns
-                        if stamp != sent:
-                            data, sent = frame.read_bytes(), stamp
-                if len(data) > pictures.LIMIT:
-                    data = b""
-                # An empty one now and then tells the asker this Mac is still there.
-                if data or now - told >= 2:
-                    wire.send(sock, size=len(data), input=put is not None)
-                    sock.sendall(data)
-                    told = now
-        finally:
-            # A button still held down is let go when the asker leaves.
-            if used:
-                used([dict(kind="release")])
+                    return not self.stop.is_set() and open_run() is run
+            except ValueError:
+                return False
+        wire.send(sock, video=1)
+        pictures.show(sock, *shows, going)
 
     def clear(self):
         with self.mutex:

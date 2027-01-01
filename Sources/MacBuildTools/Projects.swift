@@ -266,27 +266,29 @@ struct AppScreen: View {
     @ObservedObject var store: RunStore
     /// In full screen there is only the app.
     var alone = false
-    @State private var picture: NSImage?
-    @State private var pipe: AppInputPipe?
+    @StateObject private var viewer = AppViewer()
 
     private var alive: Bool { store.live.contains(run.id) }
+    /// Only the Mac that sent it has a way in.
+    private var open: Bool { alive && run.phase == "Open" && run.sender == nil }
 
     var body: some View {
         VStack(spacing: 0) {
-            if alive, let picture {
-                Image(nsImage: picture).resizable().interpolation(.high).scaledToFit().accessibilityLabel("\(run.scheme), open on \(run.place)")
-                    .overlay { if let pipe { AppInputView { pipe.send($0) } } }
+            if open, let size = viewer.size {
+                AppVideoView(layer: viewer.layer).accessibilityLabel("\(run.scheme), open on \(run.place)")
+                    .overlay { if viewer.takesInput { AppInputView { viewer.send($0) } } }
+                    .aspectRatio(size, contentMode: .fit)
                     .clipShape(.rect(cornerRadius: alone ? 0 : 8)).shadow(color: .black.opacity(alone ? 0 : 0.18), radius: 10, y: 4)
                     .padding(alone ? 0 : 22).frame(maxWidth: .infinity, maxHeight: .infinity)
-                // Only the Mac that sent it has a way in.
-                if !alone, run.sender == nil {
-                    Text(pipe != nil ? "Click and type in the app as usual." : "You can only watch. To click and type here, choose Allow Accessibility in Mac Build Tools’ Settings on \(run.place), then run it again.")
+                if !alone {
+                    Text(!viewer.problem.isEmpty ? viewer.problem : viewer.takesInput ? "Click and type in the app as usual." : "You can only watch. To click and type here, choose Allow Accessibility in Mac Build Tools’ Settings on \(run.place), then run it again.")
                         .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.bottom, 16)
                 }
             } else {
                 VStack(spacing: 12) {
                     if alive { ProgressView() }
-                    Text(alive && run.phase == "Open" ? "Waiting for the app’s window…" : run.line(alive: alive)).font(.title2.bold())
+                    Text(open ? "Waiting for the app’s window…" : run.line(alive: alive)).font(.title2.bold())
+                    if open, !viewer.problem.isEmpty { Text(viewer.problem).foregroundStyle(.secondary).multilineTextAlignment(.center) }
                     if alive, let now = run.activity { Text(now).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
                     if alive { Text(run.started, style: .timer).monospacedDigit().foregroundStyle(.secondary) }
                     if let problem = run.problem, !problem.isEmpty {
@@ -295,24 +297,7 @@ struct AppScreen: View {
                 }.padding(28).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .onAppear { if alive { store.watching = run.id } }
-        // The next page appears before this one goes.
-        .onDisappear { if store.watching == run.id { store.watching = nil } }
-        .task(id: alive) {
-            let file = store.directory.appendingPathComponent(run.id + ".jpg")
-            let input = store.directory.appendingPathComponent(run.id + ".input")
-            var shown: Date?
-            // The file is replaced whole, up to ten times a second.
-            while alive, !Task.isCancelled {
-                let next = await Task.detached { [shown] () -> (Date, Data)? in
-                    guard let date = try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date, date != shown,
-                          let data = try? Data(contentsOf: file) else { return nil }
-                    return (date, data)
-                }.value
-                if let next, let image = NSImage(data: next.1) { shown = next.0; picture = image }
-                if AppInputPipe.ready(input) != (pipe != nil) { pipe = pipe == nil ? AppInputPipe(input) : nil }
-                try? await Task.sleep(for: .milliseconds(60))
-            }
-        }
+        .onChange(of: open, initial: true) { if open, let host = run.host { viewer.start(host: host, run: run.id) } else { viewer.stop() } }
+        .onDisappear { viewer.stop() }
     }
 }

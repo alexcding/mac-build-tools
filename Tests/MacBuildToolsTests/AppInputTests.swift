@@ -13,31 +13,6 @@ import Testing
     #expect(AppInputPoster.point(AppInput(kind: .down, x: 1.2), in: area) == nil && AppInputPoster.point(input, in: .null) == nil)
 }
 
-@Test func inputGoesThroughThePipeOnlyWhileARunHasOne() throws {
-    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".input")
-    defer { try? FileManager.default.removeItem(at: file) }
-    let pipe = AppInputPipe(file)
-    #expect(!pipe.send(AppInput(kind: .down)))
-    // A plain file is no run's.
-    try Data().write(to: file)
-    #expect(!AppInputPipe.ready(file) && !pipe.send(AppInput(kind: .down)))
-    try FileManager.default.removeItem(at: file)
-    try #require(mkfifo(file.path, 0o600) == 0)
-    #expect(AppInputPipe.ready(file) && !pipe.send(AppInput(kind: .down)), "nobody reads it")
-    var reader = open(file.path, O_RDWR | O_NONBLOCK)
-    func line() -> String {
-        var bytes = [UInt8](repeating: 0, count: 1024)
-        let count = read(reader, &bytes, bytes.count)
-        return String(decoding: bytes.prefix(max(0, count)), as: UTF8.self)
-    }
-    #expect(pipe.send(AppInput(kind: .down)) && line().hasSuffix("}\n"))
-    // Another run of the page's: the pipe is made again.
-    close(reader)
-    reader = open(file.path, O_RDWR | O_NONBLOCK)
-    #expect(pipe.send(AppInput(kind: .up)) && line().contains("up"))
-    close(reader)
-}
-
 @MainActor @Test func aClickOnThePictureIsSentByItsPlaceThere() throws {
     let view = AppInputView.Surface(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
     let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: true)

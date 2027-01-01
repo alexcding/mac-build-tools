@@ -38,8 +38,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>MacBuildTools</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
-<key>CFBundleShortVersionString</key><string>0.3.9</string>
-<key>CFBundleVersion</key><string>10</string>
+<key>CFBundleShortVersionString</key><string>0.3.10</string>
+<key>CFBundleVersion</key><string>11</string>
 <key>SUPublicEDKey</key><string>s1sIo61wu5u5Nt5Uh4lZ+U9agpNBNxGNrj/bUyMYyAQ=</string>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.alexcding.macbuildtools</string>
 <key>CFBundleURLSchemes</key><array><string>mac-build-tools</string></array></dict></array>

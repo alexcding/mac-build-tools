@@ -63,45 +63,27 @@ enum AppPicture {
         NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.7])
     }
 
-    private static func watched(_ frame: URL) -> Bool {
-        let mark = frame.deletingPathExtension().appendingPathExtension("watch")
-        // Read anew each time. A URL keeps the first answer it was given.
-        guard let date = try? FileManager.default.attributesOfItem(atPath: mark.path)[.modificationDate] as? Date else { return false }
-        return Date().timeIntervalSince(date) < 8
-    }
-
-    /// `_app-live` says whether pictures are allowed. `_app-live FOLDER FILE` keeps the file current while someone looks,
-    /// until its input closes. Each line of its input is a click or key for the app, and its first line of output says
-    /// whether it takes any.
+    /// `_app-live` says whether pictures are allowed. `_app-live FOLDER` writes live video of the app's windows until its input closes.
+    /// Each line of its input is a click or key for the app.
     static func live(_ arguments: [String]) -> Never {
         guard allowed else { report("Screen Recording is off for Mac Build Tools."); exit(4) }
-        guard arguments.count == 2 else { exit(0) }
-        let folder = arguments[0], file = URL(fileURLWithPath: arguments[1])
-        let place = OSAllocatedUnfairLock(initialState: CGRect.null)
-        print(AppInputPoster.allowed ? "input" : "watch")
-        fflush(stdout)
+        guard arguments.count == 1 else { exit(0) }
+        // Whoever watched may leave in the middle of a picture. Its input closing is what ends this.
+        signal(SIGPIPE, SIG_IGN)
+        let folder = arguments[0], capture = AppCapture(folder: folder)
+        capture.start()
         Thread.detachNewThread {
             let poster = AppInputPoster(folder: folder), decoder = JSONDecoder()
             while let line = readLine() {
-                guard AppInputPoster.allowed, let input = try? decoder.decode(AppInput.self, from: Data(line.utf8)) else { continue }
-                poster.post(input, area: place.withLock { $0 })
+                guard let input = try? decoder.decode(AppInput.self, from: Data(line.utf8)) else { continue }
+                switch input.kind {
+                case .shown: capture.shown()
+                case .fresh: capture.restart()
+                default: if AppInputPoster.allowed { poster.post(input, area: capture.area) }
+                }
             }
             poster.post(AppInput(kind: .release), area: .null)
             exit(0)
-        }
-        Task {
-            var last: Data?
-            while true {
-                guard watched(file) else { try? await Task.sleep(for: .milliseconds(300)); continue }
-                let next = ContinuousClock.now + .milliseconds(100)
-                // A window that opens or closes meanwhile is a failure of this picture alone.
-                if let (image, area) = try? await picture(folder: folder) {
-                    place.withLock { $0 = area }
-                    if let pixels = image.dataProvider?.data as Data?, pixels != last, let data = jpeg(image),
-                       (try? data.write(to: file, options: .atomic)) != nil { last = pixels }
-                }
-                try? await Task.sleep(until: next)
-            }
         }
         dispatchMain()
     }

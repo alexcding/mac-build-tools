@@ -122,55 +122,82 @@ class HostTests(unittest.TestCase):
             wire.send(sock, action="run", id=self.peer["id"], token=self.peer["token"], job=JOB, size=10)
             self.assertIn("Allow Screen Recording", wire.receive(sock)["error"])
 
-    def test_new_pictures_arrive_and_only_for_the_asker(self):
-        theirs, mine = self.root / "theirs.jpg", self.root / "mine.jpg"
+    def shown(self, script):
+        """An open app of the asker's, whose video is what the script says instead."""
+        tool = self.root / "mbt"
+        tool.write_text("#!/usr/bin/python3\n" + script)
+        tool.chmod(0o700)
         with self.host.mutex:
-            self.open(self.peer["id"]).frame = theirs
-        mine.with_suffix(".watch").touch()
-        with pictures.stream(self.peer, mine):
-            for text in (b"one", b"two"):
-                part = self.root / "new"
-                part.write_bytes(text)
-                os.replace(part, theirs)
-                deadline = time.monotonic() + 10
-                while time.monotonic() < deadline and not (mine.exists() and mine.read_bytes() == text):
-                    time.sleep(0.02)
-                self.assertEqual(mine.read_bytes(), text)
-        self.assertTrue(theirs.with_suffix(".watch").exists())
+            run = self.open(self.peer["id"])
+            run.record = type("Record", (), {"shows": (self.root, {"PATH": "/usr/bin:/bin"})})()
+        place = patch.object(pictures, "tool", return_value=tool)
+        place.start()
+        self.addCleanup(place.stop)
+        return run
+
+    @contextlib.contextmanager
+    def viewer(self):
+        """The page's end: a pipe of video, and one for its clicks."""
+        video, sink = os.pipe()
+        source, clicks = os.pipe()
+        worker = threading.Thread(target=lambda: (pictures.view(self.peer, "RUN", source, sink), os.close(sink)), daemon=True)
+        worker.start()
+        try:
+            yield video, clicks
+        finally:
+            os.close(clicks)
+            worker.join(10)
+            self.assertFalse(worker.is_alive())
+            os.close(source)
+            os.close(video)
+
+    def read(self, pipe, count):
+        data = b""
+        while len(data) < count and (block := os.read(pipe, count - len(data))):
+            data += block
+        return data
+
+    def test_video_comes_whole_and_clicks_go_back(self):
+        ended = self.root / "ended"
+        # A megabyte at once, then an echo of each line, and a word as its input closes.
+        self.shown(f"""import os, sys
+os.write(1, b"v" * 65536)
+for _ in range(15): os.write(1, b"v" * 65536)
+for line in sys.stdin.buffer: os.write(1, line)
+open({str(ended)!r}, "w").close()
+""")
+        with self.viewer() as (video, clicks):
+            self.assertEqual(self.read(video, 1 << 20), b"v" * (1 << 20))
+            for line in (b'{"kind":"down"}\n', b'{"kind":"up"}\n'):
+                began = time.monotonic()
+                os.write(clicks, line)
+                self.assertEqual(self.read(video, len(line)), line)
+                self.assertLess(time.monotonic() - began, 0.2)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not ended.exists():
+            time.sleep(0.02)
+        self.assertTrue(ended.exists())
+
+    def test_video_ends_with_the_app_or_the_pairing(self):
+        for end in (lambda: self.host.active.clear(), lambda: self.host.clients.clear()):
+            self.shown("import os, sys\nos.write(1, b'v')\nsys.stdin.read()\n")
+            with self.viewer() as (video, _):
+                self.assertEqual(self.read(video, 1), b"v")
+                with self.host.mutex:
+                    end()
+                self.assertEqual(os.read(video, 1), b"")
+
+    def test_video_is_for_the_asker_alone_and_while_an_app_is_open(self):
+        def asked(**fields):
+            with self.connect() as sock:
+                wire.send(sock, action="watch", id=self.peer["id"], token=self.peer["token"], run="RUN", **fields)
+                return wire.receive(sock)["error"]
+        self.assertIn("No app is open", asked(video=1))
+        self.shown("")
+        self.assertIn("Update Mac Build Tools on this Mac", asked())
         with self.connect() as sock:
-            wire.send(sock, action="watch", id=self.peer["id"], token="wrong")
+            wire.send(sock, action="watch", id=self.peer["id"], token="wrong", video=1)
             self.assertIn("Access denied", wire.receive(sock)["error"])
-
-    def test_clicks_reach_the_askers_app_and_a_held_button_is_let_go(self):
-        mine, got = self.root / "mine.jpg", []
-        run = type("Run", (), {"input": lambda _, events: got.extend(events)})()
-        with self.host.mutex:
-            self.open(self.peer["id"]).record = run
-        mine.with_suffix(".watch").touch()
-        pipe = mine.with_suffix(".input")
-
-        def until(done):
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline and not done():
-                time.sleep(0.02)
-            self.assertTrue(done())
-        with pictures.stream(self.peer, mine):
-            until(pipe.exists)
-            self.assertEqual(pipe.stat().st_mode & 0o777, 0o600)
-            with open(pipe, "wb", buffering=0) as page:
-                page.write(b'{"kind":"down"}\nnot input\n{"kind":"up"}\n')
-            until(lambda: len(got) == 2)
-            self.assertEqual([event["kind"] for event in got], ["down", "up"])
-        until(lambda: got[-1]["kind"] == "release")
-        self.assertFalse(pipe.exists())
-        # Input that is none ends the connection, and reaches nothing.
-        with self.connect() as sock:
-            wire.send(sock, action="watch", id=self.peer["id"], token=self.peer["token"])
-            wire.send(sock, input="down")
-            reply = wire.receive(sock)
-            while "error" not in reply:
-                reply = wire.receive(sock)
-            self.assertIn("Invalid input", reply["error"])
 
     def test_an_app_closed_there_did_not_fail_here(self):
         with patch.object(self.host, "submit", side_effect=InterruptedError("App closed.")):
@@ -213,15 +240,6 @@ class HostTests(unittest.TestCase):
             self.host.active["b"] = runner_host.Run("b", False)
         with self.assertRaisesRegex(ValueError, "Clear the storage"):
             self.host.clear()
-
-    def test_no_pipe_is_made_where_the_app_takes_no_input(self):
-        mine = self.root / "mine.jpg"
-        with self.host.mutex:
-            self.open(self.peer["id"])
-        mine.with_suffix(".watch").touch()
-        with pictures.stream(self.peer, mine):
-            time.sleep(1)
-            self.assertFalse(mine.with_suffix(".input").exists())
 
 
 if __name__ == "__main__":

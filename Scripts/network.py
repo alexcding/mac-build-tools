@@ -357,7 +357,7 @@ def submit(peer, job, root, results, engine=None, *, alias=None, opens=False, sh
             waited = time.monotonic()
             # The other Mac closes an open app by itself after its own limit.
             deadline = time.monotonic() + (9 * 3600 if opens else 2700) + settings.WAIT_LIMIT
-            with (pictures.stream if opens else pictures.follow)(peer, record.frame, record.data["id"]):
+            with contextlib.nullcontext() if opens else pictures.follow(peer, record.frame, record.data["id"]):
                 while "progress" in (done := response(sock)):
                     record.merge(done["progress"])
                     if record.data["phase"] == "Queued":
@@ -402,6 +402,12 @@ def main(args):
         return 0
     if args[:1] == ["_hosts"] and len(args) == 2:
         hosts(json.loads(args[1]))
+        return 0
+    if args[:1] == ["_view"] and len(args) == 3:
+        peer = wire.load(alias_file(args[1]))
+        if not peer:
+            raise ValueError("That Mac is no longer paired.")
+        pictures.view(peer, args[2], sys.stdin.fileno(), sys.stdout.fileno())
         return 0
     if args == ["_agent-hook"]:
         return agents.hook(sys.stdin)

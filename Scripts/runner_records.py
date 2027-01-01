@@ -71,8 +71,8 @@ class Busy(ValueError):
 class Record:
     def __init__(self, job, root, *, engine, host=None, client=None, echo=False, opens=False, repository=None):
         self.partial = b""
-        # Passes clicks and keys to an app this run opened.
-        self.input = None
+        # What an app this run opened is shown from, while it is open.
+        self.shows = None
         self.echo, self.said, self.told = echo, None, 0
         self.changed = {}
         self.tests, self.issues = {}, {}

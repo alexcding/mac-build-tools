@@ -3,7 +3,11 @@ import SwiftUI
 
 /// One click, key or scroll made on the picture of an app open on another Mac. Places are parts of the picture, 0 to 1.
 struct AppInput: Codable, Equatable, Sendable {
-    enum Kind: String, Codable, Sendable { case down, up, drag, move, scroll, keyDown, keyUp, release }
+    enum Kind: String, Codable, Sendable {
+        case down, up, drag, move, scroll, keyDown, keyUp, release
+        /// Not for the app: a picture was shown, and one that needs none before it is wanted.
+        case shown, fresh
+    }
     var kind: Kind
     var x = 0.0, y = 0.0
     var button = 0, clicks = 1
@@ -96,6 +100,7 @@ final class AppInputPoster {
             event.postToPid(pid)
         case .release:
             release()
+        case .shown, .fresh: break
         }
     }
 
@@ -140,38 +145,6 @@ final class AppInputPoster {
         guard !front() else { return }
         AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
         for _ in 0..<15 where !front() { usleep(20_000) }
-    }
-}
-
-/// Hands input to the run that shows the app, through the pipe it made. There is none where the other Mac takes no input.
-final class AppInputPipe {
-    private let file: URL
-    private var handle: Int32 = -1
-    init(_ file: URL) { self.file = file }
-    deinit { if handle >= 0 { close(handle) } }
-
-    static func ready(_ file: URL) -> Bool {
-        var info = stat()
-        return lstat(file.path, &info) == 0 && info.st_mode & S_IFMT == S_IFIFO
-    }
-
-    @discardableResult func send(_ input: AppInput) -> Bool {
-        guard var line = try? JSONEncoder().encode(input), line.count < 500 else { return false }
-        line.append(10)
-        // A line under 512 bytes is written whole or not at all.
-        for _ in 0..<2 {
-            if handle < 0 {
-                guard Self.ready(file) else { return false }
-                handle = open(file.path, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-                guard handle >= 0 else { return false }
-                _ = fcntl(handle, F_SETNOSIGPIPE, 1)
-            }
-            if line.withUnsafeBytes({ write(handle, $0.baseAddress, $0.count) }) == line.count { return true }
-            if errno == EAGAIN { return false }
-            close(handle)
-            handle = -1
-        }
-        return false
     }
 }
 
