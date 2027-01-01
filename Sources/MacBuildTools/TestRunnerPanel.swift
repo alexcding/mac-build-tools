@@ -161,18 +161,26 @@ struct RunPage: View {
     let runner: NetworkRunner
     let back: (() -> Void)?
     @State private var stopping = false
+    @ObservedObject var focus: AppFocus
+    private var showing: Bool { focus.showing == run.id }
 
     var body: some View {
         VStack(spacing: 0) {
-            PageHeader(title: run.scheme, detail: run.origin + (run.device.map { $0.isEmpty ? "" : ", \($0)" } ?? ""), back: back) {
-                if store.live.contains(run.id) {
-                    Button(stopping ? "Stopping…" : "Stop") { stopping = true; run.stop(runner) }.disabled(stopping)
-                } else if let result = run.result, FileManager.default.fileExists(atPath: result) {
-                    Button("Show Log") { NSWorkspace.shared.open(URL(fileURLWithPath: result)) }.help("Open the full result in Xcode")
+            if focus.alone { AppBar(run: run, focus: focus) { stopping = true; store.stop(run, runner) } } else {
+                PageHeader(title: run.scheme, detail: run.origin + (run.device.map { $0.isEmpty ? "" : ", \($0)" } ?? ""), back: back) {
+                    if store.live.contains(run.id) {
+                        if run.isApp, run.phase == "Open", showing {
+                            Button("Hide App") { focus.showing = nil }
+                            ToolGroup { FocusButton(focus: focus) }
+                        }
+                        Button(stopping ? "Stopping…" : "Stop") { stopping = true; store.stop(run, runner) }.disabled(stopping)
+                    } else if let result = run.result, FileManager.default.fileExists(atPath: result) {
+                        Button("Show Log") { NSWorkspace.shared.open(URL(fileURLWithPath: result)) }.help("Open the full result in Xcode")
+                    }
+                    if run.isApp { DetailsButton() }
                 }
             }
-            Divider()
-            if run.isApp { AppScreen(run: run, store: store) } else { RunBody(run: run, store: store) }
+            if run.isApp { AppPage(run: run, store: store, focus: focus) } else { RunBody(run: run, store: store) }
         }
     }
 }
@@ -358,7 +366,6 @@ struct SessionPage: View {
                 if job.childPID != nil { UsageLabels(job: job) }
                 Button("Open in Window", action: openWindow)
             }
-            Divider()
             ZStack {
                 Color.black
                 SessionPreview(job: job, content: monitor.content[job.id], large: true).environment(\.colorScheme, .dark)

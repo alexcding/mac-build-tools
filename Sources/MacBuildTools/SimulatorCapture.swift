@@ -21,7 +21,9 @@ final class SimulatorCapture: @unchecked Sendable {
     private var touch: CGPoint?
     private var finger: (at: CGPoint, moves: Int)?
 
-    private static let attach = 1, stream = 2
+    private var turned = false, turning = false
+
+    private static let attach = 1, stream = 2, picture = 3
 
     init(helper: String, device: String) throws {
         self.device = device
@@ -104,6 +106,10 @@ final class SimulatorCapture: @unchecked Sendable {
             timer.setEventHandler { AppVideoPacket.hello(input: true).write() }
             timer.resume()
             self.timer = timer
+            // Someone may have turned it before.
+            orientation(["get", "--device", device]) { [self] text in
+                if text?.contains("landscape") == true { turned = true; AppVideoPacket.turned(true).write() }
+            }
         }
     }
 
@@ -114,11 +120,35 @@ final class SimulatorCapture: @unchecked Sendable {
         try? control.fileHandleForWriting.write(contentsOf: line)
     }
 
+    /// Xcode's own command turns it. What it says comes back on the queue, or nothing when it could not.
+    private func orientation(_ arguments: [String], done: @escaping @Sendable (String?) -> Void) {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        process.arguments = ["devicectl", "device", "orientation"] + arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        Thread.detachNewThread { [work] in
+            var text: String?
+            if (try? process.run()) != nil {
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                if process.terminationStatus == 0 { text = String(decoding: data, as: UTF8.self) }
+            }
+            work.async { done(text) }
+        }
+    }
+
     private func answered(_ line: Data) {
         guard let reply = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let id = reply["id"] as? Int else { return }
         if let error = reply["error"] as? [String: Any], id == Self.attach || id == Self.stream {
             report("The simulator’s screen cannot be shown. \(error["message"] as? String ?? "")")
             end(1)
+        }
+        if id == Self.picture {
+            let file = URL(fileURLWithPath: folder + "/picture.png")
+            if let png = try? Data(contentsOf: file), !png.isEmpty, png.count < AppVideoPacket.limit { AppVideoPacket.screenshot(png).write() }
+            try? FileManager.default.removeItem(at: file)
         }
         if id == Self.attach { ask("stream.start", ["socketPath": folder + "/video", "maxDimension": 1600], id: Self.stream) }
         if id == Self.stream, let result = reply["result"] as? [String: Any], let width = result["pixelWidth"] as? Int, let height = result["pixelHeight"] as? Int, width > 0, height > 0 {
@@ -187,6 +217,17 @@ final class SimulatorCapture: @unchecked Sendable {
         case .scroll: scroll(at, input)
         case .keyDown: key(input)
         case .release: lift()
+        case .screenshot: ask("screenshot", ["path": folder + "/picture.png"], id: Self.picture)
+        case .press where ["lock", "volume-up", "volume-down"].contains(input.text): ask("button", ["name": input.text])
+        case .turn where !turning:
+            lift()
+            turning = true
+            orientation(["set", "--device", device, turned ? "portrait" : "landscapeLeft"]) { [self] text in
+                turning = false
+                guard text != nil else { return }
+                turned.toggle()
+                AppVideoPacket.turned(turned).write()
+            }
         default: break
         }
     }
@@ -222,8 +263,9 @@ final class SimulatorCapture: @unchecked Sendable {
             finger = nil
             return
         }
+        let moves = now.moves
         work.asyncAfter(deadline: .now() + 0.12) { [self] in
-            if let finger, finger.moves == now.moves { send("up", finger.at); self.finger = nil }
+            if let finger, finger.moves == moves { send("up", finger.at); self.finger = nil }
         }
     }
 

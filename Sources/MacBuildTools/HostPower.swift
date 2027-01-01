@@ -192,7 +192,6 @@ struct HostSettings: View {
     var body: some View {
         VStack(spacing: 0) {
             PageHeader(title: "Settings", detail: "For this Mac") {}
-            Divider()
             Form {
                 Section {
                     Toggle("Open at login", isOn: Binding(

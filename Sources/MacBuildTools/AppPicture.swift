@@ -79,6 +79,9 @@ enum AppPicture {
                 switch input.kind {
                 case .shown: capture.shown()
                 case .fresh: capture.restart()
+                case .size:
+                    if AppInputPoster.allowed { poster.post(input, area: capture.area) }
+                    capture.resized(input.key)
                 default: if AppInputPoster.allowed { poster.post(input, area: capture.area) }
                 }
             }

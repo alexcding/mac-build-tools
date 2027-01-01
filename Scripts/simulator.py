@@ -7,11 +7,14 @@ from pathlib import Path
 import re
 import subprocess as sp
 import sys
+import threading
 import time
 import uuid
 
 # Only devices with this name are ever deleted. The number is the process that made one.
 PREFIX = "Mac Build Tools Test "
+# Those this process made and could not delete.
+left = set()
 
 
 def simctl(env, *args, timeout=120):
@@ -47,8 +50,27 @@ def sweep(env):
     for devices in json.loads(simctl(env, "list", "devices", "-j"))["devices"].values():
         for device in devices:
             made = re.fullmatch(re.escape(PREFIX) + r"(\d+)-[0-9a-f]{8}", device["name"])
-            if made and not alive(int(made[1])):
+            if made and (device["udid"] in left or not alive(int(made[1]))):
                 remove(env, device["udid"])
+                left.discard(device["udid"])
+
+
+def discard(env, udid):
+    """Delete a device behind what runs here. Shutting it down takes seconds that nobody has to wait for."""
+    # The run's own folders go meanwhile.
+    env = {key: value for key, value in env.items() if key in ("PATH", "LANG", "DEVELOPER_DIR")} | {"HOME": str(Path.home())}
+
+    def work():
+        try:
+            remove(env, udid)
+        except (ValueError, OSError) as error:
+            left.add(udid)
+            print(f"The test's simulator was not deleted, and will be before the next iOS test. {error}", file=sys.stderr)
+
+    # Python waits for it before it exits, also when what starts it is a thread nobody waits for, as the host's are.
+    worker = threading.Thread(target=work, daemon=False)
+    worker.start()
+    return worker
 
 
 def choose(runtimes, model, version):
@@ -116,7 +138,4 @@ def device(env, model, version):
     try:
         yield udid
     finally:
-        try:
-            remove(env, udid)
-        except (ValueError, OSError) as error:
-            print(f"The test's simulator was not deleted, and will be before the next iOS test. {error}", file=sys.stderr)
+        discard(env, udid)

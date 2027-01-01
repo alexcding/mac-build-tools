@@ -90,9 +90,11 @@ With **Settings → Open at login** it starts without a window.
 
 ### Projects
 
-A project appears in the list by itself the first time its work is sent. All worktrees of a repository are one project. Its page shows the open app,
-which you use as if it were open here, the tests while they run, or which of them failed. **Full Screen** shows only the app: move the pointer to the
-top to stop it or leave. The **…** menu keeps this project's tests or apps on this Mac. **Remove Project** there deletes its results, and its copy and
+A project appears in the list by itself the first time its work is sent. All worktrees of a repository are one project. Its page shows the tests while they run, which of them
+failed, or the open app: how it was built first, and with **Show App** the app itself, live, which you use as if it were open here. No video is sent
+before that. An iPhone or iPad has Home, Screenshot and Rotate
+under it, as in Device Hub, and the button at the top (⌃⌘S) leaves only the app, in a window of its size. Choosing an open app in the menu bar menu shows it that way too. A Mac app
+and its window here have one size: resize the window and the app on the other Mac resizes, if it can. The column on the right tells of the video, the build and the other Mac. The **…** menu keeps this project's tests or apps on this Mac. **Remove Project** there deletes its results, and its copy and
 builds on the other Mac. Your repository is not touched.
 
 `mbt test` and `mbt run --project App.xcodeproj --scheme App` do the same from Terminal, and `mbt agents` the same as the switch. The other Mac needs

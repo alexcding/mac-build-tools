@@ -16,6 +16,11 @@ struct TestRun: Identifiable, Decodable, Equatable, Sendable {
         let id: String
         let name: String
     }
+    /// A phase, and when it began.
+    struct Step: Decodable, Equatable, Sendable {
+        let name: String
+        let at: Date
+    }
     enum Outcome { case running, passed, failed, stopped }
 
     let id: String
@@ -47,6 +52,10 @@ struct TestRun: Identifiable, Decodable, Equatable, Sendable {
     var root: String?
     var plan: String?
     var os: String?
+    /// A run from before 0.3.12 has none.
+    var steps: [Step]?
+    /// How many bytes went to the other Mac.
+    var sent: Int64?
     let tests: [Test]
 
     static var directory: URL { RunnerLocations.file.deletingLastPathComponent().appendingPathComponent("Runs") }
@@ -159,6 +168,17 @@ final class RunStore: ObservableObject {
         guard !loading else { return }
         loading = true
         Task { await load(); loading = false }
+    }
+
+    /// Its page follows at once, not at the window's next look.
+    func stop(_ run: TestRun, _ runner: NetworkRunner) {
+        run.stop(runner)
+        Task {
+            for _ in 0..<8 where run.alive {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            refresh()
+        }
     }
 
     func load() async {

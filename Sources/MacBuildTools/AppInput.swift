@@ -7,6 +7,12 @@ struct AppInput: Codable, Equatable, Sendable {
         case down, up, drag, move, scroll, keyDown, keyUp, release
         /// Not for the app: a picture was shown, and one that needs none before it is wanted.
         case shown, fresh
+        /// A simulator's alone: a full picture of its screen, and its device on its side or upright again.
+        case screenshot, turn
+        /// One of its buttons, by the name in text.
+        case press
+        /// A Mac app's alone: how large its windows together should be, x by y in points. key counts them.
+        case size
     }
     var kind: Kind
     var x = 0.0, y = 0.0
@@ -100,7 +106,9 @@ final class AppInputPoster {
             event.postToPid(pid)
         case .release:
             release()
-        case .shown, .fresh: break
+        case .size:
+            resize(CGSize(width: input.x, height: input.y))
+        case .shown, .fresh, .screenshot, .turn, .press: break
         }
     }
 
@@ -134,6 +142,62 @@ final class AppInputPoster {
         event.postToPid(window.pid)
     }
 
+    private static func value<T>(_ window: AXUIElement, _ name: String, _ type: AXValueType, _ empty: T) -> T? {
+        var found: CFTypeRef?, result = empty
+        guard AXUIElementCopyAttributeValue(window, name as CFString, &found) == .success, let found, CFGetTypeID(found) == AXValueGetTypeID(),
+              AXValueGetValue(found as! AXValue, type, &result) else { return nil }
+        return result
+    }
+
+    /// The app's windows as it lists them itself, which leaves out its menus, popovers and tooltips. The main one is first.
+    private static func own(_ pid: pid_t) -> [(element: AXUIElement, frame: CGRect)] {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.3)
+        var list: CFTypeRef?, main: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &list) == .success, let all = list as? [AXUIElement] else { return [] }
+        AXUIElementCopyAttributeValue(app, kAXMainWindowAttribute as CFString, &main)
+        let found = all.compactMap { window -> (element: AXUIElement, frame: CGRect)? in
+            var hidden: CFTypeRef?
+            AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &hidden)
+            guard hidden as? Bool != true, let size = value(window, kAXSizeAttribute, .cgSize, CGSize.zero), let at = value(window, kAXPositionAttribute, .cgPoint, CGPoint.zero) else { return nil }
+            return (window, CGRect(origin: at, size: size))
+        }
+        guard let index = found.firstIndex(where: { item in main.map { CFEqual($0, item.element) } ?? false }) else { return found }
+        return [found[index]] + found[..<index] + found[(index + 1)...]
+    }
+
+    private func largest() -> pid_t? { windows().max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }?.pid }
+
+    /// Which windows are the app's own, and whether the main one can be given another size.
+    func look() -> (own: Set<CGWindowID>, resizable: Bool) {
+        guard Self.allowed, let pid = largest() else { return ([], false) }
+        let own = Self.own(pid)
+        let found = windows().filter { window in
+            own.contains { abs($0.frame.minX - window.frame.minX) < 2 && abs($0.frame.minY - window.frame.minY) < 2 && abs($0.frame.width - window.frame.width) < 2 && abs($0.frame.height - window.frame.height) < 2 }
+        }
+        var can = DarwinBoolean(false)
+        let resizable = own.first.map { AXUIElementIsAttributeSettable($0.element, kAXSizeAttribute as CFString, &can) == .success && can.boolValue } ?? false
+        return (Set(found.map { CGWindowID($0.number) }), resizable)
+    }
+
+    /// Its main window is given what the others leave of the size all of them together should have. It stays on its display.
+    private func resize(_ wanted: CGSize) {
+        guard wanted.width.isFinite, wanted.height.isFinite, (50...10_000).contains(wanted.width), (50...10_000).contains(wanted.height), let pid = largest() else { return }
+        let own = Self.own(pid)
+        guard let main = own.first else { return }
+        let all = own.map(\.frame).reduce(CGRect.null) { $0.union($1) }
+        var display = CGMainDisplayID(), count: UInt32 = 0
+        CGGetDisplaysWithPoint(CGPoint(x: main.frame.midX, y: main.frame.midY), 1, &display, &count)
+        // Below the menu bar.
+        var room = CGDisplayBounds(display)
+        room.origin.y += 40
+        room.size.height -= 40
+        var size = CGSize(width: min(room.width, max(50, wanted.width - all.width + main.frame.width)), height: min(room.height, max(50, wanted.height - all.height + main.frame.height)))
+        var place = CGPoint(x: max(room.minX, min(main.frame.minX, room.maxX - size.width)), y: max(room.minY, min(main.frame.minY, room.maxY - size.height)))
+        if place != main.frame.origin, let value = AXValueCreate(.cgPoint, &place) { AXUIElementSetAttributeValue(main.element, kAXPositionAttribute as CFString, value) }
+        if let value = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(main.element, kAXSizeAttribute as CFString, value) }
+    }
+
     /// An app in the background takes a first click only to come forward, so it is brought there first.
     private func activate(_ pid: pid_t) {
         let app = AXUIElementCreateApplication(pid)
@@ -160,6 +224,8 @@ struct AppInputView: NSViewRepresentable {
         private var down: Set<UInt16> = []
         override var isFlipped: Bool { true }
         override var acceptsFirstResponder: Bool { true }
+        // A drag is the app's, never the window's.
+        override var mouseDownCanMoveWindow: Bool { false }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -217,11 +283,12 @@ struct AppInputView: NSViewRepresentable {
         override func keyDown(with event: NSEvent) { key(.keyDown, event) }
         override func keyUp(with event: NSEvent) { if down.contains(event.keyCode) { key(.keyUp, event) } }
 
-        /// Shortcuts go to the app too once it was clicked. Quit and Hide stay this app's.
+        /// Shortcuts go to the app too once it was clicked. Quit, Hide and the one that brings the sidebars back stay this app's.
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             guard event.type == .keyDown, window?.firstResponder === self, flags.contains(.command),
-                  !["q", "h"].contains(event.charactersIgnoringModifiers?.lowercased() ?? "") else { return super.performKeyEquivalent(with: event) }
+                  !["q", "h"].contains(event.charactersIgnoringModifiers?.lowercased() ?? ""),
+                  !(flags == [.command, .control] && event.charactersIgnoringModifiers?.lowercased() == "s") else { return super.performKeyEquivalent(with: event) }
             key(.keyDown, event)
             // AppKit tells no view when a key pressed with Command is let go.
             key(.keyUp, event)

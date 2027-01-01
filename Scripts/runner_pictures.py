@@ -159,4 +159,5 @@ def view(peer, run, source, sink):
         if reply.get("video") != 1:
             raise ValueError("Update Mac Build Tools on the other Mac to see its apps.")
         with contextlib.suppress(OSError):
-            tunnel(sock, source, sink, silence=8)
+            # The other end speaks at least every two seconds.
+            tunnel(sock, source, sink, silence=5)

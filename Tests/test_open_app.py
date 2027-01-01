@@ -165,6 +165,46 @@ class HostTests(unittest.TestCase):
         run.state, run.engine, run.needs, run.running = runner_host.OPEN, "mac", {"screen"}, True
         return run
 
+    def test_the_address_it_listens_on_is_tried_first(self):
+        six, four = (wire.socket.AF_INET6, wire.socket.SOCK_STREAM, 6, ""), (wire.socket.AF_INET, wire.socket.SOCK_STREAM, 6, "")
+        found = [(*six, ("::1", self.host.port, 0, 0)), (*six, ("::1", 1, 0, 0)), (*four, ("127.0.0.1", self.host.port))]
+        made, real = [], wire.socket.socket
+        with patch.object(wire.socket, "getaddrinfo", return_value=found), \
+                patch.object(wire.socket, "socket", side_effect=lambda family, kind: made.append(family) or real(family, kind)):
+            wire.reach("mini.local", self.host.port).close()
+        self.assertEqual(made, [wire.socket.AF_INET])
+
+    def test_an_address_that_never_answers_holds_nothing_up(self):
+        real, full = wire.socket.socket, os.pipe()
+        os.set_blocking(full[1], False)
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                os.write(full[1], b"x" * 4096)
+
+        class Silent(real):
+            def connect_ex(self, address):
+                self.silent = address[0] == "127.0.0.0"
+                return wire.errno.EINPROGRESS if self.silent else super().connect_ex(address)
+
+            def fileno(self):
+                return full[1] if getattr(self, "silent", False) else super().fileno()
+
+        try:
+            found = [(wire.socket.AF_INET, wire.socket.SOCK_STREAM, 6, "", (host, self.host.port)) for host in ("127.0.0.0", "127.0.0.1")]
+            with patch.object(wire.socket, "getaddrinfo", return_value=found), patch.object(wire.socket, "socket", Silent):
+                began = time.monotonic()
+                wire.reach("mini.local", self.host.port).close()
+                self.assertLess(time.monotonic() - began, 1)
+            with patch.object(wire.socket, "getaddrinfo", return_value=found[:1]), patch.object(wire.socket, "socket", Silent), \
+                    self.assertRaisesRegex(OSError, "does not answer"):
+                wire.reach("mini.local", self.host.port, patience=0.3)
+            with patch.object(wire.socket, "getaddrinfo", return_value=[(wire.socket.AF_INET, wire.socket.SOCK_STREAM, 6, "", ("127.0.0.1", 1))]), \
+                    self.assertRaises(ConnectionRefusedError):
+                wire.reach("mini.local", 1)
+        finally:
+            for end in full:
+                os.close(end)
+
     def test_no_app_is_opened_where_its_window_cannot_be_shown(self):
         with patch.object(pictures, "allowed", return_value=False), self.connect() as sock:
             wire.send(sock, action="run", id=self.peer["id"], token=self.peer["token"], job=JOB, size=10)
@@ -263,7 +303,7 @@ open({str(ended)!r}, "w").close()
                     network.response(sock)
 
     def test_a_blocked_network_says_what_to_check(self):
-        with patch.object(wire.socket, "create_connection", side_effect=OSError(65, "No route to host")), \
+        with patch.object(wire, "reach", side_effect=OSError(65, "No route to host")), \
                 self.assertRaisesRegex(OSError, "^Can’t reach the other Mac.*Local Network"), self.connect():
             pass
 

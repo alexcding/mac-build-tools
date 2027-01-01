@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 from pathlib import Path
 import sys
@@ -33,7 +35,16 @@ class SimulatorTests(unittest.TestCase):
         listed = simulator.json.dumps({"devices": {"r": [dict(udid=key, name=name) for key, name in names.items()]}})
         with patch.object(simulator, "simctl", return_value=listed), patch.object(simulator, "remove") as remove:
             simulator.sweep({})
-        remove.assert_called_once_with({}, "left")
+            remove.assert_called_once_with({}, "left")
+            # One of this process's own that would not go is tried again.
+            remove.reset_mock()
+            remove.side_effect = ValueError("busy")
+            with contextlib.redirect_stderr(io.StringIO()):
+                simulator.discard({}, "live").join()
+            remove.side_effect = None
+            simulator.sweep({})
+            self.assertEqual({call.args[1] for call in remove.call_args_list}, {"live", "left"})
+            self.assertFalse(simulator.left)
 
     def test_deleted_when_the_run_fails(self):
         def answer(env, *args, **_):
@@ -42,7 +53,25 @@ class SimulatorTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt), simulator.device({}, "iPhone 18 Pro", "") as udid:
                 self.assertEqual(udid, "MADE")
                 raise KeyboardInterrupt
-        remove.assert_called_once_with({}, "MADE")
+            for worker in simulator.threading.enumerate():
+                if worker is not simulator.threading.current_thread():
+                    worker.join(5)
+        remove.assert_called_once_with({"HOME": str(Path.home())}, "MADE")
+
+    def test_a_run_does_not_wait_for_its_device_to_go(self):
+        gone = simulator.threading.Event()
+        with patch.object(simulator, "remove", side_effect=lambda *_: gone.wait(5)):
+            began = simulator.time.monotonic()
+            worker = simulator.discard({"TMPDIR": "/gone", "DEVELOPER_DIR": "/X"}, "MADE")
+            self.assertLess(simulator.time.monotonic() - began, 1)
+            gone.set()
+            worker.join()
+            made = []
+            host = simulator.threading.Thread(target=lambda: made.append(simulator.discard({}, "MADE")), daemon=True)
+            host.start()
+            host.join()
+            self.assertFalse(made[0].daemon, "the app would quit before the device is gone")
+            made[0].join()
 
 
 if __name__ == "__main__":

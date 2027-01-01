@@ -356,7 +356,6 @@ struct ProjectBranches: View {
                 Button("Open in Xcode") { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
                 Button("Prepare Now") { cache.scan(path) }.disabled(cache.checking)
             }
-            Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if let message = cache.messages[path] {

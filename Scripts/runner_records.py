@@ -93,6 +93,9 @@ class Record:
         return self.file.with_suffix(".jpg")
 
     def save(self, force=False):
+        steps = self.data.setdefault("steps", [])
+        if self.data["phase"] != (steps[-1]["name"] if steps else None) and len(steps) < 20:
+            steps.append(dict(name=self.data["phase"], at=time.time()))
         if not force and time.monotonic() - self.saved < 0.5:
             return
         self.saved = time.monotonic()

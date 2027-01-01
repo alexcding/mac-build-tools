@@ -3,6 +3,15 @@ import CoreMedia
 import os
 import VideoToolbox
 
+struct AppWindowSize: Codable, Equatable, Sendable {
+    var width: Double, height: Double
+    /// Whether its main window can be given another size.
+    var resizable: Bool
+    /// The last size asked for that this one comes after.
+    var asked = 0
+    var size: CGSize { CGSize(width: width, height: height) }
+}
+
 /// What goes between two Macs while one shows an app open on the other: a length, a kind and its bytes.
 enum AppVideoPacket: Equatable, Sendable {
     /// Said at first and now and then, so silence means the other Mac is gone. Whether it takes clicks and keys.
@@ -13,6 +22,12 @@ enum AppVideoPacket: Equatable, Sendable {
     case picture(Data, key: Bool)
     /// The same as format, for a simulator's H.264.
     case simulator([Data])
+    /// Whether a simulator lies on its left side. Its pictures stay upright, and are turned where they are shown.
+    case turned(Bool)
+    /// A PNG of a simulator's whole screen, as it was asked for.
+    case screenshot(Data)
+    /// A Mac app's windows together, in points.
+    case window(AppWindowSize)
 
     static let limit = 16 << 20
 
@@ -26,6 +41,13 @@ enum AppVideoPacket: Equatable, Sendable {
         case .simulator(let sets):
             body.append(5)
             for set in sets { body += Self.length(set.count) + set }
+        case .turned(let turned): body += [6, turned ? 1 : 0]
+        case .screenshot(let data):
+            body.append(7)
+            body += data
+        case .window(let window):
+            body.append(8)
+            body += (try? JSONEncoder().encode(window)) ?? Data()
         case .picture(let data, let key):
             body.append(key ? 3 : 4)
             body += data
@@ -82,6 +104,9 @@ enum AppVideoPacket: Equatable, Sendable {
                 }
                 return body[0] == 2 ? .format(sets) : .simulator(sets)
             case 3, 4: return .picture(Data(rest), key: body[0] == 3)
+            case 6: return .turned(rest.first == 1)
+            case 7: return .screenshot(Data(rest))
+            case 8: return (try? JSONDecoder().decode(AppWindowSize.self, from: Data(rest))).map { .window($0) }
             // A later version's.
             default: return nil
             }

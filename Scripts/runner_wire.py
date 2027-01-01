@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import socket
 import ssl
 import subprocess as sp
@@ -126,6 +127,41 @@ def invited(text):
         raise ValueError("Paste the complete invitation from the runner.") from error
 
 
+def reach(host, port, patience=6):
+    """The first address of the other Mac that answers. It can have several, as one on Wi-Fi and a cable has, and one that is gone never says so,
+    so the next is tried beside it. A host listens on IPv4 alone: asked on IPv6 first, it took a second to refuse each."""
+    places = sorted({place[0::4] for place in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}, key=lambda place: place[0] != socket.AF_INET)
+    going, problem, deadline = [], None, time.monotonic() + patience
+    try:
+        while (places or going) and time.monotonic() < deadline:
+            if places:
+                family, address = places.pop(0)
+                tcp = socket.socket(family, socket.SOCK_STREAM)
+                tcp.setblocking(False)
+                going.append(tcp)
+                code = tcp.connect_ex(address)
+                if code not in (0, errno.EINPROGRESS):
+                    going.remove(tcp)
+                    tcp.close()
+                    # What the address it listens on says is what there is to tell.
+                    problem = problem or OSError(code, os.strerror(code))
+                    continue
+            until = min(deadline, time.monotonic() + 0.25) if places else deadline
+            while going and (ready := select.select([], going, [], max(0, until - time.monotonic()))[1]):
+                for tcp in ready:
+                    code = tcp.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                    going.remove(tcp)
+                    if not code:
+                        tcp.settimeout(12)
+                        return tcp
+                    tcp.close()
+                    problem = problem or OSError(code, os.strerror(code))
+        raise problem or TimeoutError("The other Mac does not answer. Check that it is on and awake.")
+    finally:
+        for tcp in going:
+            tcp.close()
+
+
 @contextlib.contextmanager
 def connect(peer):
     # The trust anchor is the complete certificate digest in the private
@@ -135,7 +171,7 @@ def connect(peer):
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     try:
-        tcp = socket.create_connection((peer["host"], peer["port"]), timeout=12)
+        tcp = reach(peer["host"], peer["port"])
     except OSError as error:
         if error.errno == errno.EHOSTUNREACH:
             # What macOS answers an app without its Local Network permission, too.

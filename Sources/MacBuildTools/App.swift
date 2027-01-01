@@ -146,6 +146,7 @@ struct Dashboard: View {
     @ObservedObject var library = VMImages()
     @ObservedObject var mac = IsolatedMac(exclusive: true)
     @ObservedObject var request = PageRequest()
+    @ObservedObject var focus = AppFocus()
     var openSession: (Activity) -> Void = { _ in }
     var reports: [String: HostReport] = [:]
     @State private var pairing = false
@@ -157,16 +158,22 @@ struct Dashboard: View {
     @State private var copying = false
     @State private var window: NSWindow?
     @State private var full = false
+    @AppStorage("sidebarHidden") private var hidden = false
+    /// Only beside a project or a run. Any other page is a step on the way to one.
+    private var slim: Bool {
+        switch current {
+        case .project, .run: hidden
+        default: false
+        }
+    }
     /// Full screen was entered for what the page shows, and ends with it.
     @State private var fullForPage = false
-    @State private var bar: NSTitlebarAccessoryViewController?
 
-    /// The VM or the open app has the whole display.
+    /// The VM has the whole display.
     private var alone: Bool { full && filling }
     private var filling: Bool {
         switch current {
         case .tart(nil): mac.busy
-        case .project(let id): sent.first { $0.id == id }?.openApp != nil
         default: false
         }
     }
@@ -208,14 +215,14 @@ struct Dashboard: View {
     private func item(_ title: String, detail: String = "", ready: Bool = false, symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 9) {
-                Image(systemName: symbol).frame(width: 18).foregroundStyle(selected ? Color.accentColor : .secondary)
-                Text(title).fontWeight(selected ? .semibold : .regular).lineLimit(1).truncationMode(.middle)
+                Image(systemName: symbol).frame(width: 18).foregroundStyle(selected ? .white : .secondary)
+                Text(title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 if ready { Dot(color: .ready) }
-                if !detail.isEmpty { Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
-            }
+                if !detail.isEmpty { Text(detail).font(.callout).foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.75)) : AnyShapeStyle(.secondary)).lineLimit(1) }
+            }.foregroundStyle(selected ? .white : .primary)
             .padding(.horizontal, 10).frame(height: 32)
-            .background(selected ? Color.primary.opacity(0.09) : .clear, in: .rect(cornerRadius: 7))
+            .background(selected ? Color.accentColor : .clear, in: .rect(cornerRadius: 8))
             .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : []).accessibilityValue(ready ? "Ready" : detail)
     }
@@ -224,14 +231,15 @@ struct Dashboard: View {
     private func entry(_ name: String, _ line: String, run: TestRun?, live: Bool, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 9) {
-                Image(systemName: run?.symbol(alive: live) ?? "folder").foregroundStyle(run?.color(alive: live) ?? .secondary).frame(width: 18)
+                Image(systemName: run?.symbol(alive: live) ?? "folder").font(.system(size: 14)).foregroundStyle(run?.color(alive: live) ?? .secondary)
+                    .frame(width: 32, height: 32).background(selected ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.primary.opacity(0.06)), in: .circle)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(name).fontWeight(selected ? .semibold : .medium).truncationMode(.middle)
-                    Text(line).font(.system(size: 11)).foregroundStyle(.secondary).truncationMode(.tail)
-                }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(name).fontWeight(.semibold).truncationMode(.middle)
+                    Text(line).font(.system(size: 11)).foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary)).truncationMode(.tail)
+                }.foregroundStyle(selected ? .white : .primary).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 10).frame(height: 42)
-            .background(selected ? Color.primary.opacity(0.09) : .clear, in: .rect(cornerRadius: 7))
+            .padding(.horizontal, 7).frame(height: 46)
+            .background(selected ? Color.accentColor : .clear, in: .rect(cornerRadius: 8))
             .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
     }
@@ -301,7 +309,14 @@ struct Dashboard: View {
             item("Settings", symbol: "gearshape", selected: current == .settings) { go(.settings) }.disabled(busy)
         }
         // Clear of the window's own buttons, which stand over the sidebar.
-        .padding(.top, 50).padding([.horizontal, .bottom], 10).frame(width: 256)
+        .padding(.top, 62).padding([.horizontal, .bottom], 10).frame(width: 256)
+        .overlay(alignment: .topTrailing) {
+            switch current {
+            case .project, .run:
+                ToolGroup { Button { hidden = true } label: { ToolSymbol(name: "sidebar.left") } }.help("Hide Sidebar").accessibilityLabel("Hide Sidebar").padding(.top, 10).padding(.trailing, 10)
+            default: EmptyView()
+            }
+        }
         .background(SidebarMaterial())
     }
 
@@ -328,8 +343,7 @@ struct Dashboard: View {
         switch current {
         case .project(let id):
             if let project = sent.first(where: { $0.id == id }) {
-                if alone, let run = project.openApp { AppScreen(run: run, store: store, alone: true) }
-                else { ProjectPage(project: project, macs: macs, store: store, runner: runner, fullScreen: toggleFull).id(id) }
+                ProjectPage(project: project, macs: macs, store: store, runner: runner, focus: focus, report: macs.used.flatMap { reports[$0.id] }).id(id)
             }
         case .cache(let name):
             VStack(spacing: 0) {
@@ -348,7 +362,7 @@ struct Dashboard: View {
             }
         case .run(let id) where store.runs.contains { $0.id == id }:
             if let run = store.runs.first(where: { $0.id == id }) {
-                RunPage(run: run, store: store, runner: runner, back: serving ? nil : { go(run.host == nil && run.environment == .tart ? .tart(nil) : start) }).id(id)
+                RunPage(run: run, store: store, runner: runner, back: serving ? nil : { go(run.host == nil && run.environment == .tart ? .tart(nil) : start) }, focus: focus).id(id)
             }
         case .session(let id) where sessions.contains { $0.id == id }:
             if let job = sessions.first(where: { $0.id == id }) {
@@ -372,43 +386,21 @@ struct Dashboard: View {
                     }.labelsHidden().fixedSize().disabled(busy || mac.busy)
                 }
             }
-            Divider()
         }
+    }
+
+    /// An empty toolbar, which puts the window's buttons in the middle of the pages' own bars.
+    private func bar(_ window: NSWindow?) {
+        guard let window, !window.styleMask.contains(.fullScreen), window.toolbar == nil else { return }
+        window.toolbarStyle = .unified
+        window.toolbar = NSToolbar()
     }
 
     private func toggleFull() { fullForPage = !full; window?.toggleFullScreen(nil) }
 
-    /// In full screen the title bar comes down with the pointer at the top. It says what is shown, and how to leave.
-    private func dress() {
-        guard let window else { return }
-        var open: (SentProject, TestRun)?
-        if alone, case .project(let id) = current, let project = sent.first(where: { $0.id == id }), let run = project.openApp { open = (project, run) }
-        if let (project, run) = open, bar == nil {
-            let view = NSHostingView(rootView: HStack(spacing: 8) {
-                Button("Stop") { run.stop(runner) }
-                Button("Exit Full Screen") { window.toggleFullScreen(nil) }
-            }.controlSize(.small).padding(.horizontal, 10).frame(height: 28))
-            view.frame.size = view.fittingSize
-            let next = NSTitlebarAccessoryViewController()
-            next.view = view
-            next.layoutAttribute = .right
-            window.addTitlebarAccessoryViewController(next)
-            bar = next
-            window.title = "\(project.name) on \(run.place)"
-            window.titleVisibility = .visible
-            window.titlebarAppearsTransparent = false
-        } else if open == nil, let old = bar {
-            old.removeFromParent()
-            bar = nil
-            window.title = "Mac Build Tools"
-            window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
-        }
-    }
-
     var body: some View {
         HStack(spacing: 0) {
-            if !alone {
+            if !alone && !focus.alone && !slim {
                 sidebar
                 Divider()
             }
@@ -416,18 +408,32 @@ struct Dashboard: View {
         }
         // In full screen the top inset is the camera housing. Keep the VM clear of it.
         .ignoresSafeArea(edges: alone ? [] : .top)
-        .frame(minWidth: 850, minHeight: 590)
-        .background(WindowReader { window = $0 })
+        .frame(minWidth: focus.alone ? AppBar.least.width : 850, minHeight: focus.alone ? AppBar.least.height : 590)
+        // After the window hears of its new smallest size.
+        .onChange(of: focus.alone) { DispatchQueue.main.async { focus.place() } }
+        .onChange(of: focus.app) { focus.follow() }
+        .onChange(of: focus.size) { old, new in
+            // The first picture, or a phone turned on its side.
+            if focus.alone, let new, focus.app == nil, old.map({ ($0.width > $0.height) != (new.width > new.height) }) ?? true { DispatchQueue.main.async { focus.place() } }
+        }
+        .environment(\.showSidebar, slim ? { hidden = false } : nil)
+        .background(WindowReader {
+            window = $0
+            if let window = $0 { focus.window = window }
+            bar($0)
+        })
         .sheet(isPresented: $pairing) { PairSheet(macs: macs) }
         .sheet(item: $hook) { HookSheet(changes: $0) }
         .onAppear { store.refresh(); macs.refresh(); cache.refresh(); answer() }
         .onChange(of: request.page) { answer() }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { if $0.object as? NSWindow === window { full = true } }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { if $0.object as? NSWindow === window { full = true; window?.toolbar = nil } }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) {
-            if $0.object as? NSWindow === window { full = false; fullForPage = false }
+            if $0.object as? NSWindow === window { full = false; fullForPage = false; bar(window) }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResizeNotification)) { if $0.object as? NSWindow === window { focus.resized(ended: false) } }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndLiveResizeNotification)) { if $0.object as? NSWindow === window { focus.resized(ended: true) } }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { if $0.object as? NSWindow === window { focus.close() } }
         .onChange(of: filling) { if !filling && full && fullForPage { window?.toggleFullScreen(nil) } }
-        .onChange(of: alone) { dress() }
         .onReceive(Self.tick) { _ in
             // Nothing is read for a window that is closed, minimized or covered.
             guard let window, window.occlusionState.contains(.visible) else { return }
@@ -480,6 +486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let cache = BuildCacheMonitor()
     private let mac = IsolatedMac(exclusive: true)
     private let request = PageRequest()
+    private let focus = AppFocus()
     private let store = RunStore()
     private let macs = PairedMacs()
     private var termination: DispatchSourceSignal?
@@ -572,8 +579,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menuBar = MenuBar(desktop: desktop, runner: runner, sent: .init(macs: macs, store: store, cache: cache), show: { [weak self] page in
             self?.request.page = page
             self?.showDashboard()
-        }) { [weak self] in self?.showDashboard() }
-        if !previewOnly { menuBar?.updates = { [updater] in updater.check() } }
+        }, app: { [weak self] in self?.showApp($0, page: $1) }) { [weak self] in self?.showDashboard() }
         if previewOnly {
             desktop.open(extended: extended, unitPreview: unitPreview)
         } else {
@@ -607,13 +613,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if menuBar == nil { asked = true } else { showDashboard() }
     }
 
+    /// An open app in a window of its own size, without the rest.
+    private func showApp(_ run: TestRun, page: Dashboard.Page) {
+        let window = window ?? makeDashboard()
+        request.page = page
+        focus.window = window
+        focus.open(run)
+        // It comes up in the right size, and does not shrink in front of the person.
+        if !window.isVisible {
+            window.contentView?.layoutSubtreeIfNeeded()
+            focus.place(animate: false)
+        }
+        window.showSession()
+    }
+
     func showDashboard() {
         (window ?? makeDashboard()).showSession()
     }
 
     private func makeDashboard() -> NSWindow {
         let view = Dashboard(runner: runner, power: power, cache: cache, monitor: menuBar?.monitor ?? ActivityMonitor(), store: store, macs: macs, mac: mac,
-                             request: request,
+                             request: request, focus: focus,
                              openSession: { [weak self] in self?.menuBar?.windows.show($0) })
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.title = "Mac Build Tools"

@@ -29,6 +29,14 @@ final class AppCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     private var changes = 0
     private var timer: DispatchSourceTimer?
     private var ticks = 0
+    private let sizes = DispatchQueue(label: "app-size", qos: .utility)
+    private var resizable = false
+    /// Its own windows, without menus and popovers, and where each window is now.
+    private var own: Set<CGWindowID> = []
+    private var frames: [CGWindowID: CGRect] = [:]
+    private var looking = false
+    private var asked = 0
+    private var told: AppWindowSize?
 
     init(folder: String) { self.folder = folder }
 
@@ -43,7 +51,9 @@ final class AppCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             timer.setEventHandler { [self] in
                 ticks += 1
                 if ticks % 50 == 0 { send(.hello(input: AppInputPoster.allowed)) }
+                if ticks % 25 == 1 { look() }
                 follow()
+                tell()
             }
             timer.resume()
             self.timer = timer
@@ -65,6 +75,36 @@ final class AppCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
         }
     }
 
+    // MARK: Its size
+
+    /// A size was asked for. What the app made of it is there a moment later.
+    func resized(_ number: Int) { work.asyncAfter(deadline: .now() + 0.12) { [self] in asked = max(asked, number) } }
+
+    /// An app that is busy answers late, which may not hold up its pictures.
+    private func look() {
+        guard !looking else { return }
+        looking = true
+        sizes.async { [self, folder] in
+            let seen = AppInputPoster(folder: folder).look()
+            work.async { [self] in
+                // One that just moved is not recognized, and is known already.
+                own = own.intersection(frames.keys).union(seen.own)
+                resizable = seen.resizable
+                looking = false
+            }
+        }
+    }
+
+    private func tell() {
+        guard !changing, let display = aimed?.display, AppInputPoster.allowed else { return }
+        let all = own.compactMap { frames[$0]?.intersection(display) }.filter { !$0.isNull }.reduce(CGRect.null) { $0.union($1) }
+        guard !all.isNull, !all.isEmpty else { return }
+        let now = AppWindowSize(width: all.width, height: all.height, resizable: resizable, asked: asked)
+        guard now != told else { return }
+        told = now
+        send(.window(now))
+    }
+
     // MARK: The windows
 
     private func open() -> [(id: CGWindowID, frame: CGRect)] {
@@ -82,6 +122,7 @@ final class AppCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
     private func follow() {
         guard !changing, ContinuousClock.now >= next else { return }
         let now = open(), ids = now.map(\.id).sorted()
+        if !now.isEmpty { frames = Dictionary(now.map { ($0.id, $0.frame) }) { first, _ in first } }
         let all = now.map(\.frame).reduce(CGRect.null) { $0.union($1) }
         guard ids != windows || all != rect else { return }
         // With no window the last picture stays.
@@ -94,7 +135,7 @@ final class AppCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked S
             work.async { [self] in
                 changing = false
                 // One macOS does not list yet, or never does, is not asked for all the time.
-                if changed { windows = ids; rect = all } else { next = .now + .milliseconds(250) }
+                if changed { if windows != ids { look() }; windows = ids; rect = all } else { next = .now + .milliseconds(250) }
             }
         }
     }

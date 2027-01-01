@@ -87,6 +87,17 @@ class RecordTests(unittest.TestCase):
             records.prune()
         self.assertEqual(len(list(records.directory().glob("*.json"))), 3)
 
+    def test_each_phase_is_noted_once_with_its_start(self):
+        with records.track(JOB, self.root, engine="mac") as record:
+            record.phase("Building")
+            record.feed(b"CompileC a (in target 'A' from project 'B')\n")
+            record.phase("Open")
+            steps = records.one(record.file)["steps"]
+            self.assertEqual([step["name"] for step in steps], ["Copying", "Building", "Open"])
+            self.assertEqual(steps, sorted(steps, key=lambda step: step["at"]))
+            record.finish(0)
+        self.assertEqual(records.one(record.file)["steps"][-1]["name"], "Finished")
+
     def test_child_output_is_followed_and_returned_whole(self):
         (self.root / "project").mkdir()
         seen = []

@@ -23,9 +23,6 @@ struct SentProject: Identifiable, Equatable {
         }.sorted { ($0.name.localizedLowercase, $0.id) < ($1.name.localizedLowercase, $1.id) }
     }
 
-    /// The app that fills the page, once it is up.
-    var openApp: TestRun? { live ? run.flatMap { $0.isApp && $0.phase == "Open" ? $0 : nil } : nil }
-
     func line(_ now: Date = Date()) -> String { run.map { $0.line(alive: live, now: now) } ?? "Nothing run yet" }
 }
 
@@ -88,8 +85,7 @@ struct UseRow: View {
                     Toggle("Use \(used.id)", isOn: Binding(get: { macs.on }, set: { macs.use($0 ? used.id : nil) }))
                         .toggleStyle(.switch).labelsHidden().controlSize(.regular).disabled(macs.changing)
                 }
-                .padding(.horizontal, 10).padding(.vertical, 8).background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 9))
-                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.primary.opacity(0.06)))
+                .padding(.horizontal, 10).padding(.vertical, 4)
                 Text(macs.problem.isEmpty ? macs.explanation : macs.problem).font(.system(size: 11.5))
                     .foregroundStyle(macs.problem.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
                     .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10).textSelection(.enabled)
@@ -122,18 +118,21 @@ struct ProjectPage: View {
     @ObservedObject var macs: PairedMacs
     @ObservedObject var store: RunStore
     let runner: NetworkRunner
-    let fullScreen: () -> Void
     @State private var chosen: String?
     @State private var stopping: String?
     @State private var removing = false
+    @ObservedObject var focus: AppFocus
+    private var showing: Bool { run.map { $0.id == focus.showing } ?? false }
+    /// What the other Mac says of itself, when it is given.
+    var report: HostReport?
 
-    private var run: TestRun? { project.going.first { $0.id == chosen } ?? project.run }
+    private var run: TestRun? { project.going.first { $0.id == focus.showing } ?? project.going.first { $0.id == chosen } ?? project.run }
     private var name: String { run?.host ?? macs.used?.id ?? "the other Mac" }
 
     private var detail: String {
         guard let run else { return "Tests and apps of this project run on \(name)" }
         if project.live {
-            if run.isApp { return run.phase == "Open" ? "Open on \(name), live" : "Opening on \(name)" }
+            if run.isApp { return run.phase == "Open" ? "Open on \(name)" + (showing ? ", live" : "") : "Opening on \(name)" }
             return "Testing on \(name)"
         }
         guard let ended = run.ended else { return "Stopped before it ended" }
@@ -144,22 +143,27 @@ struct ProjectPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PageHeader(title: project.name, detail: detail) {
-                if project.going.count > 1 {
-                    Picker("Running", selection: Binding(get: { run?.id }, set: { chosen = $0 })) {
-                        ForEach(project.going) { Text(($0.isApp ? "App, " : "Tests, ") + $0.branch).tag(Optional($0.id)) }
-                    }.labelsHidden().fixedSize().help("What is running of this project")
+            if let run, focus.alone { AppBar(run: run, focus: focus) { halt(run) } } else {
+                PageHeader(title: project.name, detail: detail) {
+                    if project.going.count > 1 {
+                        Picker("Running", selection: Binding(get: { run?.id }, set: { chosen = $0; focus.showing = nil })) {
+                            ForEach(project.going) { Text(($0.isApp ? "App, " : "Tests, ") + $0.branch).tag(Optional($0.id)) }
+                        }.labelsHidden().fixedSize().help("What is running of this project")
+                    }
+                    if let run { buttons(run) }
+                    ToolGroup {
+                        if showing { FocusButton(focus: focus) }
+                        more
+                    }
+                    if run?.isApp == true { DetailsButton() }
                 }
-                if let run { buttons(run) }
-                more
             }
-            Divider()
             if let problem = macs.problems[project.id] {
                 Text(problem).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 26).padding(.top, 14)
             }
             if let run {
-                if run.isApp { AppScreen(run: run, store: store).id(run.id) } else { RunBody(run: run, store: store).id(run.id) }
+                if run.isApp { AppPage(run: run, store: store, focus: focus, report: report).id(run.id) } else { RunBody(run: run, store: store).id(run.id) }
             } else {
                 Text("The next test or app from Claude or Codex shows here.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -172,12 +176,17 @@ struct ProjectPage: View {
         }
     }
 
+    private func halt(_ run: TestRun) {
+        stopping = run.id
+        store.stop(run, runner)
+    }
+
     @ViewBuilder private func buttons(_ run: TestRun) -> some View {
         if project.live {
-            Button { stopping = run.id; run.stop(runner) } label: { Label(stopping == run.id ? "Stopping…" : "Stop", systemImage: "stop.fill") }.disabled(stopping == run.id)
-            if run.isApp {
-                Button(action: fullScreen) { Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") }.disabled(run.phase != "Open")
+            if run.isApp, run.phase == "Open", showing {
+                Button { focus.showing = nil } label: { Label("Hide App", systemImage: "chevron.left") }
             }
+            Button { halt(run) } label: { Label(stopping == run.id ? "Stopping…" : "Stop", systemImage: "stop.fill") }.disabled(stopping == run.id)
         } else {
             if let result = run.result, FileManager.default.fileExists(atPath: result) {
                 Button { NSWorkspace.shared.open(URL(fileURLWithPath: result)) } label: { Label("Show Log", systemImage: "list.bullet") }
@@ -195,7 +204,7 @@ struct ProjectPage: View {
             Toggle("Open apps on \(macs.used?.id ?? name)", isOn: Binding(get: { project.apps }, set: { macs.allow("apps", $0, project: project.id) }))
             Divider()
             Button("Remove Project…") { removing = true }.disabled(project.live)
-        } label: { Image(systemName: "ellipsis") }
+        } label: { ToolSymbol(name: "ellipsis") }
             .menuStyle(.button).menuIndicator(.hidden).fixedSize().disabled(macs.changing).accessibilityLabel("More for \(project.name)")
     }
 }
@@ -211,7 +220,6 @@ struct HomePage: View {
         VStack(spacing: 0) {
             if let name = macs.used?.id {
                 PageHeader(title: macs.on ? "\(name) is ready" : "\(name) is paired", detail: macs.on ? "Paired with this Mac" : "Turn on Use \(name) to begin") {}
-                Divider()
                 story(title: "Your agents work here. The heavy part runs on \(name).",
                       text: "Tests and open apps use a lot of memory and take over your screen. Mac Build Tools sends them to \(name) and shows you the result here.",
                       steps: [("Work as usual", "Ask Claude or Codex to run tests or open your app."),
@@ -220,12 +228,10 @@ struct HomePage: View {
                       foot: "Pressing Run in Xcode still runs on this Mac.") {}
             } else if !runner.clients.isEmpty {
                 PageHeader(title: "Accepting work", detail: "From " + runner.clients.map(\.name).formatted()) {}
-                Divider()
                 story(title: "This Mac does the heavy part.", text: "Tests and apps sent from your other Macs are built and run here. What is going on shows in the list on the left.",
                       steps: [], foot: "Choose who can use this Mac in Settings.") { Button("Open Settings", action: settings).controlSize(.large) }
             } else {
                 PageHeader(title: "Welcome", detail: "Two Macs, one for you and one for the heavy work") {}
-                Divider()
                 story(title: "Let another Mac run the tests and apps.",
                       text: "Claude and Codex keep working on this Mac. The tests they run and the apps they open use the other one, and you see them here.",
                       steps: [("On the other Mac", "Open Mac Build Tools, choose Settings, then Invite a Mac."), ("On this Mac", "Choose Add a Mac and paste the invitation.")],
@@ -257,47 +263,5 @@ struct HomePage: View {
             actions().padding(.top, 24)
             Text(foot).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 20)
         }.frame(maxWidth: 480, alignment: .leading).padding(28).frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-/// An app open on another Mac, as large as the page allows. Only its own windows are in the picture.
-struct AppScreen: View {
-    let run: TestRun
-    @ObservedObject var store: RunStore
-    /// In full screen there is only the app.
-    var alone = false
-    @StateObject private var viewer = AppViewer()
-
-    private var alive: Bool { store.live.contains(run.id) }
-    /// Only the Mac that sent it has a way in.
-    private var open: Bool { alive && run.phase == "Open" && run.sender == nil }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if open, let size = viewer.size {
-                AppVideoView(layer: viewer.layer).accessibilityLabel("\(run.scheme), open on \(run.place)")
-                    .overlay { if viewer.takesInput { AppInputView { viewer.send($0) } } }
-                    .aspectRatio(size, contentMode: .fit)
-                    .clipShape(.rect(cornerRadius: alone ? 0 : 8)).shadow(color: .black.opacity(alone ? 0 : 0.18), radius: 10, y: 4)
-                    .padding(alone ? 0 : 22).frame(maxWidth: .infinity, maxHeight: .infinity)
-                if !alone {
-                    Text(!viewer.problem.isEmpty ? viewer.problem : viewer.takesInput ? (run.device?.isEmpty == false ? "Click to tap, drag or scroll to swipe, and type as usual. ⇧⌘H goes to the Home Screen." : "Click and type in the app as usual.") : "You can only watch. To click and type here, choose Allow Accessibility in Mac Build Tools’ Settings on \(run.place), then run it again.")
-                        .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.bottom, 16)
-                }
-            } else {
-                VStack(spacing: 12) {
-                    if alive { ProgressView() }
-                    Text(open ? (run.device?.isEmpty == false ? "Waiting for the simulator…" : "Waiting for the app’s window…") : run.line(alive: alive)).font(.title2.bold())
-                    if open, !viewer.problem.isEmpty { Text(viewer.problem).foregroundStyle(.secondary).multilineTextAlignment(.center) }
-                    if alive, let now = run.activity { Text(now).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
-                    if alive { Text(run.started, style: .timer).monospacedDigit().foregroundStyle(.secondary) }
-                    if let problem = run.problem, !problem.isEmpty {
-                        Text(problem).foregroundStyle(.red).textSelection(.enabled).multilineTextAlignment(.center)
-                    }
-                }.padding(28).frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .onChange(of: open, initial: true) { if open, let host = run.host { viewer.start(host: host, run: run.id) } else { viewer.stop() } }
-        .onDisappear { viewer.stop() }
     }
 }

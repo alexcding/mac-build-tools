@@ -103,8 +103,6 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
     let monitor = ActivityMonitor()
-    /// The app's own menu, which also has this, is not there without a window.
-    var updates: (() -> Void)?
     private(set) lazy var windows = SessionWindows(monitor: monitor)
     private var clock: Task<Void, Never>?
     private let desktop: VirtualDesktop
@@ -112,14 +110,15 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private let sent: Sources?
     private let running: () -> [TestRun]
     private let show: (Dashboard.Page?) -> Void
+    private let app: (TestRun, Dashboard.Page) -> Void
     private let open: () -> Void
 
-    /// show opens a page of the window, or with none the one it starts on.
+    /// show opens a page of the window, or with none the one it starts on. app opens an app by itself.
     init(desktop: VirtualDesktop, runner: NetworkRunner = NetworkRunner(), sent: Sources? = nil,
          running: @escaping () -> [TestRun] = { TestRun.load().filter(\.alive) },
-         show: @escaping (Dashboard.Page?) -> Void = { _ in }, open: @escaping () -> Void) {
+         show: @escaping (Dashboard.Page?) -> Void = { _ in }, app: @escaping (TestRun, Dashboard.Page) -> Void = { _, _ in }, open: @escaping () -> Void) {
         self.desktop = desktop; self.runner = runner; self.sent = sent
-        self.running = running; self.show = show; self.open = open
+        self.running = running; self.show = show; self.app = app; self.open = open
         super.init()
         monitor.desktop = desktop
         menu.autoenablesItems = false
@@ -179,7 +178,6 @@ final class MenuBar: NSObject, NSMenuDelegate {
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         menu.addItem(ActionItem(desktop.background ? "Show Preview" : "Open Window", open))
         if sent != nil { menu.addItem(ActionItem("Settings…", key: ",") { [show] in show(.settings) }) }
-        if let updates { menu.addItem(ActionItem("Check for Updates…", updates)) }
         menu.addItem(ActionItem("Quit", key: "q") { NSApp.terminate(nil) })
     }
 
@@ -237,10 +235,10 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 
     private func row(_ name: String, _ line: String, _ run: TestRun?, live: Bool, page: Dashboard.Page) -> ProjectRow {
-        let row = ProjectRow(name: name, detail: line, symbol: run?.symbol(alive: live) ?? "folder", color: run.map { NSColor($0.color(alive: live)) } ?? .secondaryLabelColor) { [show] in show(page) }
-        if live { row.add("Show", prominent: run?.isApp == true) { [show] in show(page) } }
-        else if run?.outcome(alive: false) == .failed { row.add("See Why", prominent: false) { [show] in show(page) } }
-        return row
+        ProjectRow(name: name, detail: line, symbol: run?.symbol(alive: live) ?? "folder", color: run.map { NSColor($0.color(alive: live)) } ?? .secondaryLabelColor) { [show, app] in
+            // An open app comes by itself. Anything else is on its page.
+            if live, let run, run.isApp, run.phase == "Open", run.sender == nil, run.host != nil { app(run, page) } else { show(page) }
+        }
     }
 
     /// A second menu, as one inside a view of the first cannot open.
@@ -384,10 +382,10 @@ final class NoteItem: NSView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-/// A project in the menu: what it is doing, and the one thing to do about it.
+/// A project in the menu and what it is doing. A click shows it.
 final class ProjectRow: NSView {
     private let buttons = NSStackView()
-    private let open: () -> Void
+    let open: () -> Void
     var titles: [String] { buttons.arrangedSubviews.compactMap(\.toolTip) }
 
     init(name: String, detail: String, symbol image: String, color: NSColor, open: @escaping () -> Void) {
@@ -413,37 +411,6 @@ final class ProjectRow: NSView {
 
     func add(_ symbol: String, _ title: String, _ run: @escaping () -> Void) {
         buttons.addArrangedSubview(RowButton(symbol, title) { [weak self] in after(self, run) })
-    }
-
-    func add(_ title: String, prominent: Bool, _ run: @escaping () -> Void) {
-        buttons.addArrangedSubview(WordButton(title, prominent) { [weak self] in after(self, run) })
-    }
-}
-
-private final class WordButton: NSButton {
-    private let run: () -> Void
-    private let prominent: Bool
-    init(_ title: String, _ prominent: Bool, _ run: @escaping () -> Void) {
-        self.run = run
-        self.prominent = prominent
-        super.init(frame: .zero)
-        attributedTitle = NSAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: prominent ? NSColor.white : .labelColor])
-        isBordered = false
-        toolTip = title
-        widthAnchor.constraint(equalToConstant: ceil(attributedTitle.size().width) + 20).isActive = true
-        heightAnchor.constraint(equalToConstant: 24).isActive = true
-        target = self
-        action = #selector(press)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    @objc private func press() { run() }
-    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
-
-    // Drawn here for the same reason as the switch.
-    override func draw(_ dirtyRect: NSRect) {
-        (prominent ? NSColor.controlAccentColor.withAlphaComponent(isHighlighted ? 0.8 : 1) : NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.18 : 0.09)).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
-        super.draw(dirtyRect)
     }
 }
 

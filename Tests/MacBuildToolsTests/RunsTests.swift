@@ -133,9 +133,9 @@ private var processStart: Double {
     ], usage: .init(bytes: 3_435_973_837, snapshots: 3, report: .init(hits: 34, misses: 2, mapped: false), prepared: 12))
 
     try record("OPEN", ["kind": "app", "opened": true, "repository": "cascade", "scheme": "Cascade", "path": "/src/fix-sidebar/Cascade.xcodeproj", "branch": "fix-sidebar", "host": "mini",
-                        "started": processStart, "pid": getpid(), "phase": "Open"], in: folder)
+                        "started": processStart, "pid": getpid(), "phase": "Open", "device": "iPhone 17", "sent": 26_000_000, "steps": steps("Copying", 3, "Running", 1, "Queued", 1, "Copying", 2, "Building", 288, "Open", 0)], in: folder)
     try record("BUILD", ["kind": "app", "scheme": "Tiny", "path": "/src/Tiny.xcodeproj", "host": "mini", "repository": "new",
-                         "started": processStart, "pid": getpid(), "phase": "Building", "now": "Compiling Cascade"], in: folder)
+                         "started": processStart, "pid": getpid(), "phase": "Building", "now": "Compiling Cascade", "sent": 120_000, "steps": steps("Copying", 2, "Queued", 31, "Building", 0)], in: folder)
     await store.load()
     // The live window is a file the run replaces.
     let window = NSImage(size: NSSize(width: 1200, height: 760), flipped: false) { NSColor.systemTeal.setFill(); $0.fill(); return true }
@@ -170,21 +170,24 @@ private var processStart: Double {
         try renderer.nsImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init)?.representation(using: .png, properties: [:])?
             .write(to: URL(fileURLWithPath: "\(output)/tart-art.png"))
     }
-    var opened: [Dashboard.Page?] = []
-    let bar = MenuBar(desktop: VirtualDesktop(), sent: .init(macs: used, store: store, cache: cache), running: { store.running.filter { $0.sender == nil } }, show: { opened.append($0) }, open: {})
+    var opened: [Dashboard.Page?] = [], apps: [String] = []
+    let bar = MenuBar(desktop: VirtualDesktop(), sent: .init(macs: used, store: store, cache: cache), running: { store.running.filter { $0.sender == nil } }, show: { opened.append($0) }, app: { run, _ in apps.append(run.scheme) }, open: {})
     bar.menuNeedsUpdate(bar.menu)
     #expect(bar.menu.items.prefix(6).map(\.title) == ["Use mini", "", "Cascade", "Fieldnotes", "Orbit", "Tiny"])
     #expect(bar.menu.items.suffix(3).map(\.title) == ["Open Window", "Settings…", "Quit"])
     bar.menu.performActionForItem(at: bar.menu.items.count - 2)
     #expect(opened == [.settings])
     let rows = bar.menu.items.compactMap { $0.view as? ProjectRow }
-    #expect(rows.map(\.titles) == [["Show", "More"], ["More"], ["See Why", "More"], ["Show", "More"]])
+    #expect(rows.map(\.titles) == [["More"], ["More"], ["More"], ["More"]])
+    // An open app comes by itself. One that is not open yet, and tests, have their page.
+    rows.forEach { $0.open() }
+    #expect(apps == ["Cascade"] && opened.dropFirst() == [.project("notes"), .project("orbit"), .project("new")])
     #expect((bar.menu.items[0].view as? UseItem)?.toggle.state == .on)
     #expect(bar.choices(used).map(\.state) == [.on, .off, .on, .on] && bar.choices(off).map(\.state) == [.on, .off, .off, .off])
     #expect(bar.menu.items.filter { $0.title == "Cascade" }.count == 1)
     let both = MenuBar(desktop: VirtualDesktop(), sent: .init(macs: used, store: store, cache: cache), running: { store.running.filter { $0.id == "GOT" } }, open: {})
     both.menuNeedsUpdate(both.menu)
-    #expect(both.menu.items.compactMap { $0.view as? ProjectRow }.map(\.titles).last == ["Show"])
+    #expect(both.menu.items.compactMap { $0.view as? ProjectRow }.map(\.titles).last == [])
     let list = SentProject.list(used, store)
     #expect(bar.options(list[2], used).map(\.state) == [.on, .off] && bar.options(list[0], used).first?.title == "Stop")
     if let output {
@@ -241,6 +244,39 @@ private var processStart: Double {
         host.view.cacheDisplay(in: host.view.bounds, to: rep)
         try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(output)/window-\(tab).png"))
     }
+}
+
+/// Phases and how long each took, up to now.
+private func steps(_ parts: Any...) -> [[String: Any]] {
+    let pairs = stride(from: 0, to: parts.count, by: 2).map { (parts[$0] as! String, Double(parts[$0 + 1] as! Int)) }
+    var at = Date().timeIntervalSince1970 - pairs.reduce(0) { $0 + $1.1 }
+    return pairs.map { name, seconds in defer { at += seconds }; return ["name": name, "at": at] }
+}
+
+@Test @MainActor func anAppsPageTellsHowItGotThere() throws {
+    func stages(_ more: [String: Any], alive: Bool) throws -> [String] {
+        let data: [String: Any] = ["id": "X", "kind": "app", "pid": 1, "project": "Subs", "scheme": "Subs", "path": "/a", "branch": "main", "host": "mini", "phase": "Open", "started": 0, "tests": []].merging(more) { $1 }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        return AppStage.list(try decoder.decode(TestRun.self, from: JSONSerialization.data(withJSONObject: data)), alive: alive).map { "\($0.text), \($0.state), \($0.seconds.map { Int($0.rounded()) } ?? -1)" }
+    }
+    #expect(try stages(["opened": true, "sent": 1_000_000, "steps": steps("Copying", 3, "Running", 1, "Queued", 1, "Copying", 2, "Building", 60, "Open", 9)], alive: true)
+            == ["Sent 1 MB of changes, done, 6", "Built Subs, done, 60"])
+    #expect(try stages(["phase": "Queued", "steps": steps("Copying", 3, "Queued", 5)], alive: true) == ["Sent the project, done, 3", "Waiting for its turn, going, -1"])
+    #expect(try stages(["phase": "Finished", "code": 65, "ended": Date().timeIntervalSince1970, "steps": steps("Copying", 3, "Building", 20, "Finished", 0)], alive: false)
+            == ["Sent the project, done, 3", "Building Subs, failed, 20"])
+    #expect(try stages([:], alive: false).isEmpty, "a run from before this")
+
+    let stats = AppVideoStats(), now = Date()
+    stats.picture(1000, at: now)
+    stats.input(at: now.addingTimeInterval(0.05))
+    stats.picture(1000, at: now.addingTimeInterval(0.06))
+    stats.second()
+    #expect(stats.pictures == 2 && stats.bytes == 2000 && stats.delay == nil, "a picture that was moving says nothing of a click")
+    stats.input(at: now.addingTimeInterval(1))
+    stats.picture(500, at: now.addingTimeInterval(1.04))
+    stats.second()
+    #expect(stats.pictures == 1 && abs((stats.delay ?? 0) - 0.04) < 0.001)
 }
 
 private func report(_ role: String) throws -> HostReport {

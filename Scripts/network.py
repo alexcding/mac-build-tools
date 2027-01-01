@@ -323,7 +323,7 @@ def admitted(peer, request, patience=30):
             else:
                 yield sock, reply
                 return
-        time.sleep(1)
+        time.sleep(0.3)
 
 
 def submit(peer, job, root, results, engine=None, *, alias=None, opens=False, shows=False):
@@ -350,7 +350,7 @@ def submit(peer, job, root, results, engine=None, *, alias=None, opens=False, sh
                 raise ValueError("Runner did not say where it runs iOS tests. No project sent. Update Mac Build Tools there.")
             if reply.get("engine") in ("mac", "tart"):
                 record.data["engine"] = reply["engine"]
-            upload(sock, source, listed, reply, peer["host"])
+            record.data["sent"] = upload(sock, source, listed, reply, peer["host"])
             # The host returns its log at the end. A host before 0.3.2 says nothing until then.
             record.phase("Running")
             sock.settimeout(2500)
